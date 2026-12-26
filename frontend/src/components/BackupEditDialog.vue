@@ -1,248 +1,87 @@
 <script setup lang="ts">
-import {Backup, BackupStatus, BackupStrategy, DefaultService, UpdateRequest} from "@/models/api";
-import {BackupType} from "@/models/api/models/BackupType";
+import BackupFields from "@/components/BackupFields.vue";
+import { backupDraft, updatePayload } from "@/helpers/backupForm";
+import { isDeleted, sourceName } from "@/helpers/backups";
+import { DefaultService } from "@/models/api";
 import Notification from "@/models/notification";
-import {useNotificationsStore} from "@/stores";
-import {computed, ref, watch} from "vue";
+import { useNotificationsStore } from "@/stores";
+import { UiButton, UiDialog, UiEmptyState } from "@company/ui";
+import { computed, ref, useId, watch } from "vue";
 
-const notificationsStore = useNotificationsStore();
-
-const props = defineProps({
-  id: {
-    type: String,
+const props = defineProps<{ id?: string }>();
+const emit = defineEmits<{ close: []; updated: [] }>();
+const notifications = useNotificationsStore();
+const open = computed({
+  get: () => !!props.id,
+  set: (value) => {
+    if (!value) emit("close");
   },
 });
-
-const emits = defineEmits(['close']);
-const viewDialog = ref(false);
-const isLoading = ref(true);
-const backup = ref<Backup>({
-  description: "",
-  gcs_options: {
-    include_prefixes: [],
-    exclude_prefixes: [],
-  },
-  bigquery_options: {
-    table: [],
-    excluded_tables: [],
-  },
-  target: {
-    archive_ttm: 0,
-  },
-  mirror_options: {},
-  snapshot_options: {},
-  recovery_point_objective: 0,
-  recovery_time_objective: 0,
-});
-
-const isValid = ref(false);
-
-const backupStatusIsDeleted = computed(() => {
-  return backup.value.status === BackupStatus.BACKUP_DELETED;
-});
-
-// use_native_table_snapshots is immutable after creation, shown read-only below
-const usesNativeTableSnapshots = computed(() => {
-  return backup.value.type === BackupType.BIG_QUERY && !!backup.value.bigquery_options?.use_native_table_snapshots;
-});
-
-const updateData = () => {
-  isLoading.value = true;
-  if (props.id) {
-    DefaultService.getSingleBackup(props.id!)
-      .then((response) => {
-        backup.value = response;
-      })
-      .catch((err) => {
-        useNotificationsStore().handleError(err);
-      })
-      .finally(() => {
-        isLoading.value = false;
-      });
-  }
-};
-
-const saveBackup = () => {
-  if (!isValid.value) {
-    return;
-  }
-  isLoading.value = true;
-  const req: UpdateRequest = {
-    backup_id: props.id!,
-    description: backup.value.description,
-    mirror_ttl: Number(backup.value.mirror_options?.lifetime_in_days),
-    snapshot_ttl: Number(backup.value.snapshot_options?.lifetime_in_days),
-    snapshot_frequency_in_hours: backup.value.strategy == BackupStrategy.SNAPSHOT
-      ? Number(backup.value.snapshot_options?.frequency_in_hours)
-      : undefined,
-    archive_ttm: Number(backup.value.target?.archive_ttm),
-    include_path: backup.value.gcs_options?.include_prefixes,
-    exclude_path: backup.value.gcs_options?.exclude_prefixes,
-    table: backup.value.bigquery_options?.table,
-    excluded_tables: backup.value.bigquery_options?.excluded_tables,
-    recovery_point_objective: Number(backup.value.recovery_point_objective),
-    recovery_time_objective: Number(backup.value.recovery_time_objective),
-  };
-
-  DefaultService.patchBackups(req)
-    .then(() => {
-      notificationsStore.addNotification(
-        new Notification({
-          message: "Backup updated",
-          color: "success",
-        }),
-      );
-      viewDialog.value = false;
-    })
-    .catch((err) => notificationsStore.handleError(err))
-    .finally(() => {
-      isLoading.value = false;
-    });
-};
-
-const integerRequiredRule = (fieldName: string) => {
-  return (v: number) => (!!v && v > 0) || `${fieldName} is required and must be bigger than 0`;
-};
-
-watch(
-  () => viewDialog.value,
-  (value) => {
-    if (!value) {
-      emits('close');
-    }
-  },
-);
+const formId = useId();
+const draft = ref(backupDraft());
+const loading = ref(false);
+const saving = ref(false);
+const failed = ref(false);
 
 watch(
   () => props.id,
-  (id) => {
-    viewDialog.value = !!id;
-    updateData();
+  (id, _, onCleanup) => {
+    if (!id) return;
+    let current = true;
+    onCleanup(() => (current = false));
+    loading.value = true;
+    failed.value = false;
+    draft.value = backupDraft();
+    DefaultService.getSingleBackup(id)
+      .then((response) => {
+        if (current) draft.value = backupDraft(response);
+      })
+      .catch((error) => {
+        if (!current) return;
+        failed.value = true;
+        notifications.handleError(error);
+      })
+      .finally(() => {
+        if (current) loading.value = false;
+      });
   },
+  { immediate: true },
 );
+
+function save() {
+  if (!props.id || failed.value || saving.value || loading.value || isDeleted(draft.value)) return;
+  saving.value = true;
+  DefaultService.patchBackups(updatePayload(props.id, draft.value))
+    .then(() => {
+      notifications.addNotification(new Notification({ message: "Backup updated", color: "success" }));
+      emit("close");
+      emit("updated");
+    })
+    .catch(notifications.handleError)
+    .finally(() => (saving.value = false));
+}
 </script>
 
 <template>
-  <v-dialog v-model="viewDialog" width="800">
-    <v-card title="Update backup" :loading="isLoading">
-      <v-card-text>
-        <v-form :disabled="isLoading || backupStatusIsDeleted" v-model="isValid" fast-fail @submit.prevent>
-          <v-row>
-            <v-col>
-              <h3 class="mb-1">Source</h3>
-              <v-text-field
-                label="RPO (hours)*"
-                type="number"
-                hint="Recovery time objective: Minimal frequency a backup must be conducted."
-                v-model="backup!.recovery_point_objective"
-                :rules="[integerRequiredRule('Recovery point objective (hours)')]"
-              ></v-text-field>
-              <v-text-field
-                label="RTO (minutes)*"
-                type="number"
-                hint="Recovery time objective: The recovery process time duration needed to restore data from backup storage."
-                v-model="backup!.recovery_time_objective"
-                :rules="[integerRequiredRule('Recovery time objective (minutes)')]"
-              ></v-text-field>
-              <template v-if="backup?.type == BackupType.CLOUD_STORAGE">
-                <v-combobox
-                  chips
-                  multiple
-                  clearable
-                  label="Include paths"
-                  v-model="backup!.gcs_options!.include_prefixes"
-                ></v-combobox>
-                <v-combobox
-                  chips
-                  multiple
-                  clearable
-                  label="Exclude paths"
-                  v-model="backup!.gcs_options!.exclude_prefixes"
-                ></v-combobox>
-              </template>
-              <template v-if="backup?.type == BackupType.BIG_QUERY">
-                <v-combobox
-                  chips
-                  multiple
-                  clearable
-                  label="BigQuery tables"
-                  hint="When empty will take all tables (one snapshot per table when using native table snapshots)."
-                  v-model="backup!.bigquery_options!.table"
-                ></v-combobox>
-                <v-combobox
-                  chips
-                  multiple
-                  clearable
-                  label="BigQuery excluded tables"
-                  hint="When present will ignore given tables."
-                  v-model="backup!.bigquery_options!.excluded_tables"
-                ></v-combobox>
-                <v-checkbox
-                  label="Use native BigQuery table snapshot"
-                  hint="Immutable after creation."
-                  persistent-hint
-                  readonly
-                  :model-value="usesNativeTableSnapshots"
-                ></v-checkbox>
-              </template>
-            </v-col>
-            <v-col v-if="!usesNativeTableSnapshots">
-              <h3 class="mb-1">Target</h3>
-              <v-text-field
-                label="Archive TTM"
-                type="number"
-                hint="After X days change object storage class to archive. Default is 0."
-                v-model="backup!.target!.archive_ttm"
-              ></v-text-field>
-            </v-col>
-            <v-col>
-              <h3 class="mb-1">Details</h3>
-              <v-text-field
-                class="mb-2"
-                label="Description"
-                v-model="backup.description"
-              ></v-text-field>
-              <template v-if="backup?.strategy == BackupStrategy.SNAPSHOT">
-                <v-text-field
-                  :label="backup?.type === BackupType.BIG_QUERY ? 'Table TTL' : 'Snapshot TTL'"
-                  type="number"
-                  hint="After X days data will be deleted. Default is 0."
-                  v-model="backup!.snapshot_options!.lifetime_in_days"
-                ></v-text-field>
-                <v-text-field
-                  label="Snapshot schedule (hours)s*"
-                  type="number"
-                  hint="Snapshot will be created every X hours at full hour"
-                  v-model="backup!.snapshot_options!.frequency_in_hours"
-                  :rules="[integerRequiredRule('Snapshot schedule (hours)')]"
-                ></v-text-field>
-              </template>
-              <template v-if="backup?.strategy == BackupStrategy.ONESHOT">
-                <v-text-field
-                  label="Oneshot TTL"
-                  type="number"
-                  hint="After X days data will be deleted. Default is 0."
-                  v-model="backup!.snapshot_options!.lifetime_in_days"
-                ></v-text-field>
-              </template>
-              <template v-if="backup?.strategy == BackupStrategy.MIRROR">
-                <v-text-field
-                  label="Mirror TTL"
-                  type="number"
-                  hint="After X days data will be deleted. Default is 0."
-                  v-model="backup!.mirror_options!.lifetime_in_days"
-                ></v-text-field>
-              </template>
-            </v-col>
-          </v-row>
-        </v-form>
-      </v-card-text>
-      <template v-slot:actions>
-        <v-btn-group class="ms-auto">
-          <v-btn text="Cancel" @click="viewDialog = false"></v-btn>
-          <v-btn text="Update" :disabled="isLoading || !isValid" @click="saveBackup()"></v-btn>
-        </v-btn-group>
-      </template>
-    </v-card>
-  </v-dialog>
+  <UiDialog
+    v-model="open"
+    title="Update backup"
+    :description="sourceName(draft)"
+    size="lg"
+    :loading="loading || saving"
+    :persistent="saving"
+  >
+    <UiEmptyState v-if="failed" title="Unable to load backup" description="Close this window and try again." />
+    <form v-else-if="!loading" :id="formId" @submit.prevent="save">
+      <fieldset :disabled="saving || isDeleted(draft)" class="min-w-0">
+        <BackupFields v-model="draft" editing />
+      </fieldset>
+    </form>
+    <template #footer>
+      <UiButton variant="outline" :disabled="saving" @click="open = false">Cancel</UiButton>
+      <UiButton :form="formId" type="submit" :disabled="loading || failed || isDeleted(draft)" :loading="saving"
+        >Update</UiButton
+      >
+    </template>
+  </UiDialog>
 </template>

@@ -1,3 +1,7 @@
 .idea
 node_modules
 vite.local-http-headers.json
+/frontend/catalog/dist/
+/frontend/packages/ui/dist/
+
+/frontend/demo/output/

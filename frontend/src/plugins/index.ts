@@ -3,7 +3,6 @@ import { createPinia } from "pinia";
 import type { App } from "vue";
 
 import registerConstants from "./constants";
-import vuetify from "./vuetify";
 
 if (import.meta.env.VITE_ENV === "local" && import.meta.env.VITE_LOG_LEVEL === "trace") {
   const { fetch: originalFetch } = window;
@@ -38,5 +37,5 @@ if (import.meta.env.VITE_ENV === "local" && import.meta.env.VITE_LOG_LEVEL === "
 
 export function registerPlugins(app: App) {
   registerConstants(app);
-  app.use(vuetify).use(router).use(createPinia());
+  app.use(createPinia()).use(router);
 }

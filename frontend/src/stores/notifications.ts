@@ -1,23 +1,22 @@
-import { defineStore } from "pinia";
-import Notification from "@/models/notification";
-import { ref, Ref } from "vue";
 import { ApiError } from "@/models/api";
+import Notification from "@/models/notification";
+import { defineStore } from "pinia";
+import { Ref, ref } from "vue";
 
-type genericError = { error: { code: number, message: string} };
+type genericError = { error: { code: number; message: string } };
 const isGenericError = (err: unknown): err is genericError =>
-  <genericError>err &&
   !!err &&
   typeof err === "object" &&
   "error" in err &&
   Object.prototype.hasOwnProperty.call(err, "error") &&
   typeof err.error === "object" &&
+  err.error !== null &&
   Object.prototype.hasOwnProperty.call(err.error, "code") &&
   Object.prototype.hasOwnProperty.call(err.error, "message");
 
 export const useNotificationsStore = defineStore("notifications", () => {
   const notifications = ref<Notification[]>([]);
   const errorMessage: Ref<string> = ref("");
-  const notificationSnackbarSize = 88 + 5;
 
   function handleError(err: string | genericError | ApiError) {
     console.error(typeof err, err);
@@ -50,16 +49,13 @@ export const useNotificationsStore = defineStore("notifications", () => {
   }
 
   function addNotification(n: Notification) {
-    n.position = notificationSnackbarSize * notifications.value.length;
     n.id = crypto.randomUUID();
-    n.model = true;
     notifications.value.push(n);
   }
 
   function removeNotification(id: string) {
     const removedIdx = notifications.value.findIndex((x) => x.id === id);
-    notifications.value.splice(removedIdx, 1);
-    notifications.value.forEach((x, idx) => (x.position = notificationSnackbarSize * idx));
+    if (removedIdx >= 0) notifications.value.splice(removedIdx, 1);
   }
 
   function setErrorMessage(m: string) {

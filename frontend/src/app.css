@@ -1,0 +1,18 @@
+@import "tailwindcss" source("./");
+@import "@company/ui/styles.css";
+@import "@company/ui/tailwind.css";
+
+body {
+  background: var(--ui-canvas);
+  color: var(--ui-ink);
+  font-family: var(--ui-font);
+}
+
+:is(main, .ui-dialog) a {
+  color: var(--ui-primary);
+  text-underline-offset: 0.18em;
+}
+
+a:hover {
+  text-decoration: underline;
+}
