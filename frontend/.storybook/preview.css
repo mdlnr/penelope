@@ -1,0 +1,7 @@
+body.sb-show-main,
+.docs-story {
+  margin: 0;
+  background: var(--ui-canvas);
+  color: var(--ui-ink);
+  font: var(--ui-text-sm) / 1.5 var(--ui-font);
+}

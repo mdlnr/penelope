@@ -2,9 +2,9 @@
 import { expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 
-import Catalog from "../catalog/Catalog.vue";
+import Projects from "../catalog/Projects.vue";
 
-it("switches themes, creates a demo project in a dialog and filters the table", async () => {
+it("creates a demo project in a dialog and filters the table", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -15,18 +15,20 @@ it("switches themes, creates a demo project in a dialog and filters the table", 
   );
   const root = document.createElement("div");
   document.body.append(root);
-  const app = createApp(Catalog);
+  const app = createApp(Projects);
   const button = (text: string) =>
     Array.from(document.querySelectorAll("button")).find((el) => el.textContent?.trim() === text)!;
   try {
     app.mount(root);
     await nextTick();
-    button("Dark mode").click();
-    await nextTick();
-    expect(document.documentElement.dataset.theme).toBe("dark");
     button("New project").click();
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"] input')).toBeTruthy());
     const name = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+    name.value = "analytics";
+    name.dispatchEvent(new Event("input"));
+    button("Create project").click();
+    await nextTick();
+    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("unique project name");
     name.value = "Demo";
     name.dispatchEvent(new Event("input"));
     button("Create project").click();
@@ -40,7 +42,6 @@ it("switches themes, creates a demo project in a dialog and filters the table", 
   } finally {
     app.unmount();
     root.remove();
-    delete document.documentElement.dataset.theme;
     vi.unstubAllGlobals();
   }
 });

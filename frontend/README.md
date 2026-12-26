@@ -9,14 +9,22 @@ Use Node.js 24 LTS and the pnpm version pinned in package.json. Run commands fro
 | Command | Purpose |
 | --- | --- |
 | `pnpm install --frozen-lockfile` | Install the app and workspace dependencies |
-| `pnpm catalog` | Open the standalone catalog on the URL printed by Vite |
+| `pnpm storybook` | Open Storybook at http://localhost:6006 |
 | `pnpm serve` | Run Penelope on port 9051 with the API proxy targeting port 8081 |
 | `pnpm test` | Run the component and workflow tests |
 | `pnpm ui:build` | Build the library and generate type declarations |
-| `pnpm catalog:build` | Type-check and build the catalog into catalog/dist |
+| `pnpm build-storybook` | Type-check and build static Storybook into `catalog/dist` |
 | `pnpm build` | Type-check and bundle Penelope |
 
-The catalog runs independently of the backend. Its sample projects live in memory. Use the theme switcher to review light and dark states, check keyboard focus and test long labels at narrow widths.
+## Storybook
+
+Storybook runs without the Penelope API. The existing `pnpm catalog` and `pnpm catalog:build` commands remain aliases.
+
+- **Foundations** shows the brand palette, typography, charts and copyable design tokens.
+- **Components** includes generated docs and interactive examples. Change props in Controls, switch between light and dark in the toolbar and review the Accessibility panel.
+- **Patterns → Projects** lets you search, sort and create projects in memory. Reload to reset the sample data.
+
+Add component stories under `catalog/components` using `UiButton.stories.ts` as a starting point. Keep app-specific API calls out of stories.
 
 ## Trying the library in another Vue tool
 

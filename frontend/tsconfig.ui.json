@@ -1,4 +1,10 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["packages/ui/src/**/*.ts", "packages/ui/src/**/*.vue", "catalog/**/*.ts", "catalog/**/*.vue"]
+  "include": [
+    ".storybook/**/*.ts",
+    "packages/ui/src/**/*.ts",
+    "packages/ui/src/**/*.vue",
+    "catalog/**/*.ts",
+    "catalog/**/*.vue"
+  ]
 }

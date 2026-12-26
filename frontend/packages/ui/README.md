@@ -118,6 +118,6 @@ For server pagination, provide `total` including zero and pass only the current 
 
 ## Contributing
 
-Run `pnpm catalog` from the frontend directory to review the components without the Penelope API. Run `pnpm test`, `pnpm ui:build`, and `pnpm catalog:build` before packing. Add interaction tests under `packages/ui/tests` and examples under `catalog`. Check keyboard focus, narrow layouts, both themes, and loading, empty, and error states.
+Run `pnpm storybook` from the frontend directory to review the components in Storybook without the Penelope API. Run `pnpm test`, `pnpm ui:build`, and `pnpm build-storybook` before packing. Add interaction tests under `packages/ui/tests` and stories under `catalog/components`. Check keyboard focus, narrow layouts, both themes, and loading, empty, and error states.
 
 Keep product-specific data fetching and permissions in the consumer. Treat component props, events, slots, CSS entry points, and semantic tokens as the shared public API. Document breaking changes alongside a version bump and migration example.
