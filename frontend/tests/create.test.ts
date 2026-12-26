@@ -42,6 +42,11 @@ it("validates the backup form and keeps evaluation separate from creation", asyn
     await setField("Backup type", BackupType.CLOUD_STORAGE);
     await vi.waitFor(() => expect(field("Bucket name").disabled).toBe(false));
     await setField("Bucket name", "logs");
+    field("Include paths").dispatchEvent(
+      Object.assign(new Event("paste", { bubbles: true, cancelable: true }), {
+        clipboardData: { getData: () => "events/\nreports/archive/\nevents/" },
+      }),
+    );
     await setField("RPO", "24");
     await setField("RTO", "60");
     await setField("Strategy", BackupStrategy.ONESHOT);
@@ -56,7 +61,7 @@ it("validates the backup form and keeps evaluation separate from creation", asyn
     expect(create).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         project: "analytics",
-        gcs_options: { bucket: "logs" },
+        gcs_options: { bucket: "logs", include_prefixes: ["events/", "reports/archive/"] },
         strategy: BackupStrategy.SNAPSHOT,
         snapshot_options: { frequency_in_hours: 0 },
         recovery_time_objective: 60,

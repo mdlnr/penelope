@@ -378,6 +378,16 @@
     outline: none;
   }
 
+  .ui-tags-actions {
+    display: flex;
+    gap: var(--ui-space-3);
+    margin-inline-start: auto;
+  }
+
+  .ui-tags-actions button:not(:disabled):hover {
+    text-decoration: underline;
+  }
+
   .ui-tag {
     display: inline-flex;
     gap: var(--ui-space-1);

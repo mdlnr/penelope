@@ -79,7 +79,7 @@ For Tailwind CSS v4, use the following imports in the application stylesheet ins
 | UiTextarea   | String `v-model`. Pass native attributes such as `rows` and `readonly`.                                                                                                                       |
 | UiSelect     | String `v-model`. Pass `options` as strings or `Choice` objects with `label`, `value`, and optional `disabled`. Empty selection emits `undefined`.                                            |
 | UiCheckbox   | Boolean `v-model`, `label`, optional `hint`, `hideLabel`, and `disabled`.                                                                                                                     |
-| UiTagsInput  | String-array `v-model`. Enter, comma, and blur commit a value. Each item has a remove button.                                                                                                 |
+| UiTagsInput  | String-array `v-model`. Enter, comma, and blur commit a value. Supports [copying and pasting lists](#copying-and-pasting-tags).                                                               |
 | UiDialog     | Boolean `v-model`, required `title`, optional `description`, `size` sm/md/lg, `loading`, and `#footer`. Use `persistent` to block outside dismissal and Escape during a pending operation.    |
 | UiTabs       | String `v-model` matching an entry in `items: Choice[]`. Provide a `label` and slots named by value, or a default slot receiving `item`.                                                      |
 | UiToasts     | Pass a list of `ToastMessage` objects with stable `id`, `message`, optional `tone` and `duration` in milliseconds. Remove each item by ID on `@dismiss`.                                      |
@@ -88,6 +88,12 @@ For Tailwind CSS v4, use the following imports in the application stylesheet ins
 | UiDataTable  | Required `label`, `columns`, `rows`, and `rowKey`. Supports `query`, `loading`, `pageSize`, and a custom `#empty` state.                                                                      |
 
 Always supply a label for form controls. `hideLabel` keeps the label accessible. Inputs, selects, and textareas support native HTML constraints such as `required`. A field's `error` message replaces its hint. Application code owns validation beyond native constraints.
+
+## Copying and pasting tags
+
+Use **Copy all** or press Ctrl+C (⌘C on Mac) with the empty text input focused to copy committed tags, one per line. Selecting text in a draft copies just that text.
+
+Paste a list separated by commas, semicolons, tabs or line breaks. New tags are appended in order, ignoring blanks and exact duplicates. Spaces inside names are preserved. Wrap a value in double quotes if it contains a separator, for example `"Sales, Europe",Operations`. Pasting a single plain value edits the draft as usual.
 
 ## Tables
 

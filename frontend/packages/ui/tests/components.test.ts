@@ -20,6 +20,7 @@ function mount(render: () => VNode) {
 
 afterEach(() => {
   cleanups.splice(0).forEach((cleanup) => cleanup());
+  vi.unstubAllGlobals();
 });
 
 it("keeps labels and help connected, reports errors and emits numbers rather than input strings", async () => {
@@ -85,16 +86,29 @@ it("preserves native form behavior for selects, checkboxes and default buttons",
   expect(button.getAttribute("aria-busy")).toBe("true");
 });
 
-it("commits tag input on Enter and blur and provides named removal controls", async () => {
-  const tags = ref<string[]>([]);
+function mountTags(initial?: string[], disabled = false) {
+  const tags = ref(initial);
+  const update = vi.fn((value?: string[]) => (tags.value = value));
   const root = mount(() =>
     h(UiTagsInput, {
       label: "Paths",
+      disabled,
       modelValue: tags.value,
-      "onUpdate:modelValue": (value) => (tags.value = value ?? []),
+      "onUpdate:modelValue": update,
     }),
   );
   const input = root.querySelector("input")!;
+  function clipboard(type: "copy" | "paste", text = "") {
+    const clipboardData = { getData: (format: string) => (format === "text/plain" ? text : ""), setData: vi.fn() };
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { clipboardData });
+    input.dispatchEvent(event);
+    return event;
+  }
+  return { root, input, tags, update, clipboard };
+}
+
+it("commits tag input on Enter and blur and provides named removal controls", async () => {
+  const { root, input, tags } = mountTags([]);
   expect(root.querySelector("label")!.control).toBe(input);
   input.value = "events";
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
@@ -106,6 +120,65 @@ it("commits tag input on Enter and blur and provides named removal controls", as
   await vi.waitFor(() => expect(tags.value).toEqual(["logs"]));
   root.querySelector<HTMLButtonElement>('[aria-label="Clear Paths"]')!.click();
   await vi.waitFor(() => expect(tags.value).toEqual([]));
+});
+
+it("appends spreadsheet cells and delimited tags in one update without losing a draft or adding duplicates", async () => {
+  const { clipboard, input, tags, update, root } = mountTags(["logs/"]);
+  input.value = "draft";
+  const event = clipboard("paste", " logs/ , new folder/; \tarchive/\r\nlogs/\nArchive/\rarchive/,, ");
+  expect(event.defaultPrevented).toBe(true);
+  await nextTick();
+  expect(tags.value).toEqual(["logs/", "new folder/", "archive/", "Archive/"]);
+  expect(root.querySelectorAll(".ui-tag")).toHaveLength(4);
+  expect(input.value).toBe("draft");
+  clipboard("paste", "logs/\narchive/");
+  clipboard("paste", "\t ; ,\r\n");
+  expect(update).toHaveBeenCalledTimes(1);
+  input.dispatchEvent(new FocusEvent("blur"));
+  await vi.waitFor(() => expect(tags.value).toEqual(["logs/", "new folder/", "archive/", "Archive/", "draft"]));
+});
+
+it("copies one tag per line and pastes quoted paths into an initially unset model", async () => {
+  const paths = ["logs/", "folder name/", "one,two/", 'a;"b"/', " leading/"];
+  const source = mountTags(paths);
+  const target = mountTags();
+  const copy = source.clipboard("copy");
+  expect(copy.defaultPrevented).toBe(true);
+  const text = 'logs/\nfolder name/\n"one,two/"\n"a;""b""/"\n" leading/"';
+  expect(copy.clipboardData.setData).toHaveBeenCalledWith("text/plain", text);
+  target.clipboard("paste", text);
+  await nextTick();
+  expect(target.tags.value).toEqual(paths);
+  expect(source.update).not.toHaveBeenCalled();
+});
+
+it("preserves native clipboard editing and ignores disabled fields", () => {
+  const { input, clipboard, update } = mountTags(["logs"]);
+  input.value = "partial";
+  input.select();
+  expect(clipboard("copy").defaultPrevented).toBe(false);
+  expect(clipboard("paste", "a single path").defaultPrevented).toBe(false);
+  expect(update).not.toHaveBeenCalled();
+  expect(mountTags().clipboard("copy").defaultPrevented).toBe(false);
+  const disabled = mountTags(["logs"], true);
+  expect(disabled.clipboard("paste", "a,b").defaultPrevented).toBe(false);
+  expect(disabled.clipboard("copy").defaultPrevented).toBe(false);
+  expect(disabled.update).not.toHaveBeenCalled();
+  expect(disabled.root.querySelector<HTMLButtonElement>('[aria-label="Copy all Paths"]')!.disabled).toBe(true);
+});
+
+it("copies all tags without submitting the form and explains how to copy if clipboard access fails", async () => {
+  const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Denied"));
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const { root, update } = mountTags(["logs", "events"]);
+  const copy = root.querySelector<HTMLButtonElement>('[aria-label="Copy all Paths"]')!;
+  expect(copy.type).toBe("button");
+  copy.click();
+  expect(writeText).toHaveBeenCalledWith("logs\nevents");
+  await vi.waitFor(() => expect(root.querySelector('[role="status"]')?.textContent).toContain("Copied"));
+  copy.click();
+  await vi.waitFor(() => expect(root.querySelector('[role="status"]')?.textContent).toContain("Ctrl+C"));
+  expect(update).not.toHaveBeenCalled();
 });
 
 it("labels dialogs and blocks Escape only while persistent", async () => {
