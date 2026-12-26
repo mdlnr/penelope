@@ -1,0 +1,95 @@
+/* Applications can override these properties at :root or on a themed subtree. */
+:root {
+  --ui-sand: #f9f5ed;
+  --ui-deep-purple: #2e1749;
+  --ui-white: #fff;
+  --ui-black: #030303;
+  --ui-teal: #4da2aa;
+  --ui-purple: #424098;
+  --ui-light-teal: #d5f1f4;
+  --ui-lavender: #e7daf8;
+  --ui-logo-red: #ec001e;
+
+  --ui-chart-purple-1: var(--ui-purple);
+  --ui-chart-purple-2: #8483cb;
+  --ui-chart-purple-3: #d6d6ee;
+  --ui-chart-teal-1: #4ca1aa;
+  --ui-chart-teal-2: #92c7ce;
+  --ui-chart-teal-3: #dbedee;
+
+  --ui-font: "Source Sans 3 Variable", "Source Sans 3", system-ui, sans-serif;
+  --ui-font-heading: "Neulis Sans", Poppins, var(--ui-font);
+  --ui-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --ui-text-xs: 0.75rem;
+  --ui-text-sm: 0.875rem;
+  --ui-text-md: 1rem;
+  --ui-text-lg: 1.25rem;
+  --ui-text-xl: 1.75rem;
+  --ui-space-1: 0.25rem;
+  --ui-space-2: 0.5rem;
+  --ui-space-3: 0.75rem;
+  --ui-space-4: 1rem;
+  --ui-space-5: 1.25rem;
+  --ui-space-6: 1.5rem;
+  --ui-space-8: 2rem;
+  --ui-radius-sm: 0.25rem;
+  --ui-radius: 0.375rem;
+  --ui-radius-lg: 0.75rem;
+  --ui-control-height: 2.5rem;
+  --ui-shadow: 0 1px 3px rgb(46 23 73 / 0.06);
+  --ui-shadow-overlay: 0 16px 56px rgb(46 23 73 / 0.2);
+  --ui-overlay: rgb(46 23 73 / 0.52);
+  --ui-z-dialog: 100;
+  --ui-z-toast: 200;
+}
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --ui-canvas: var(--ui-sand);
+  --ui-surface: var(--ui-white);
+  --ui-subtle: #f6f2fa;
+  --ui-hover: var(--ui-lavender);
+  --ui-border: #e3ddeb;
+  --ui-input-border: #90869f;
+  --ui-ink: var(--ui-black);
+  --ui-muted: #60566d;
+  --ui-primary: var(--ui-purple);
+  --ui-on-primary: var(--ui-white);
+  --ui-primary-hover: var(--ui-deep-purple);
+  --ui-focus: var(--ui-purple);
+  --ui-info: var(--ui-purple);
+  --ui-info-bg: var(--ui-lavender);
+  --ui-success: #15575c;
+  --ui-success-bg: var(--ui-light-teal);
+  --ui-warning: #885000;
+  --ui-warning-bg: #fff0cf;
+  --ui-danger: #b02237;
+  --ui-danger-bg: #fee9eb;
+  --ui-on-danger: #fff;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --ui-canvas: var(--ui-deep-purple);
+  --ui-surface: #3c2757;
+  --ui-subtle: #483361;
+  --ui-hover: #574174;
+  --ui-border: #644e80;
+  --ui-input-border: #a695bb;
+  --ui-ink: var(--ui-sand);
+  --ui-muted: #d0c3df;
+  --ui-primary: var(--ui-lavender);
+  --ui-on-primary: var(--ui-deep-purple);
+  --ui-primary-hover: var(--ui-white);
+  --ui-focus: var(--ui-lavender);
+  --ui-info: var(--ui-lavender);
+  --ui-info-bg: #513774;
+  --ui-success: var(--ui-light-teal);
+  --ui-success-bg: #225259;
+  --ui-warning: #ffd68a;
+  --ui-warning-bg: #46341e;
+  --ui-danger: #ffabb7;
+  --ui-danger-bg: #4a2534;
+  --ui-on-danger: #470d18;
+}

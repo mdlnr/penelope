@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from "vitest";
+import { type VNode, createApp, h, nextTick, ref } from "vue";
+
+import { UiButton, UiCheckbox, UiDialog, UiInput, UiSelect, UiTabs, UiTagsInput } from "../src";
+
+const cleanups: (() => void)[] = [];
+
+function mount(render: () => VNode) {
+  const root = document.createElement("div");
+  document.body.append(root);
+  const app = createApp({ render });
+  app.mount(root);
+  cleanups.push(() => {
+    app.unmount();
+    root.remove();
+  });
+  return root;
+}
+
+afterEach(() => {
+  cleanups.splice(0).forEach((cleanup) => cleanup());
+});
+
+it("keeps labels and help connected, reports errors and emits numbers rather than input strings", async () => {
+  const update = vi.fn();
+  const error = ref("");
+  const root = mount(() =>
+    h(UiInput, {
+      label: "Hours",
+      required: true,
+      type: "number",
+      min: 1,
+      hint: "Whole hours",
+      error: error.value,
+      "onUpdate:modelValue": update,
+    }),
+  );
+  const input = root.querySelector("input")!;
+  expect(root.querySelector("label")!.control).toBe(input);
+  const description = () => document.getElementById(input.getAttribute("aria-describedby")!)?.textContent;
+  expect(description()).toBe("Whole hours");
+  expect(input.validity.valueMissing).toBe(true);
+  input.value = "0";
+  input.dispatchEvent(new Event("input"));
+  expect(update).toHaveBeenLastCalledWith(0);
+  expect(input.validity.rangeUnderflow).toBe(true);
+  input.value = "";
+  input.dispatchEvent(new Event("input"));
+  expect(update).toHaveBeenLastCalledWith(undefined);
+  error.value = "Hours are required";
+  await nextTick();
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(description()).toBe(error.value);
+});
+
+it("preserves native form behavior for selects, checkboxes and default buttons", async () => {
+  const option = ref<string>();
+  const check = vi.fn();
+  const root = mount(() =>
+    h("form", [
+      h(UiSelect, {
+        label: "Region",
+        modelValue: option.value,
+        options: ["eu", { label: "United States", value: "us" }],
+        "onUpdate:modelValue": (value) => (option.value = value),
+      }),
+      h(UiCheckbox, { label: "Subscribe", hideLabel: true, "onUpdate:modelValue": check }),
+      h(UiButton, { loading: true }, () => "Save"),
+    ]),
+  );
+  const select = root.querySelector("select")!;
+  select.value = "us";
+  select.dispatchEvent(new Event("change"));
+  await nextTick();
+  expect(option.value).toBe("us");
+  select.value = "";
+  select.dispatchEvent(new Event("change"));
+  expect(option.value).toBeUndefined();
+  root.querySelector("input")!.click();
+  expect(check).toHaveBeenCalledWith(true);
+  const button = root.querySelector("button")!;
+  expect(button.type).toBe("button");
+  expect(button.disabled).toBe(true);
+  expect(button.getAttribute("aria-busy")).toBe("true");
+});
+
+it("commits tag input on Enter and blur and provides named removal controls", async () => {
+  const tags = ref<string[]>([]);
+  const root = mount(() =>
+    h(UiTagsInput, {
+      label: "Paths",
+      modelValue: tags.value,
+      "onUpdate:modelValue": (value) => (tags.value = value ?? []),
+    }),
+  );
+  const input = root.querySelector("input")!;
+  expect(root.querySelector("label")!.control).toBe(input);
+  input.value = "events";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+  await vi.waitFor(() => expect(tags.value).toEqual(["events"]));
+  input.value = "logs";
+  input.dispatchEvent(new FocusEvent("blur"));
+  await vi.waitFor(() => expect(tags.value).toEqual(["events", "logs"]));
+  root.querySelector<HTMLButtonElement>('[aria-label="Remove events"]')!.click();
+  await vi.waitFor(() => expect(tags.value).toEqual(["logs"]));
+  root.querySelector<HTMLButtonElement>('[aria-label="Clear Paths"]')!.click();
+  await vi.waitFor(() => expect(tags.value).toEqual([]));
+});
+
+it("labels dialogs and blocks Escape only while persistent", async () => {
+  const persistent = ref(true);
+  const open = ref(true);
+  mount(() =>
+    h(
+      UiDialog,
+      {
+        title: "Edit settings",
+        description: "Changes affect this project.",
+        persistent: persistent.value,
+        modelValue: open.value,
+        "onUpdate:modelValue": (value) => (open.value = value),
+      },
+      () => h("button", "Continue"),
+    ),
+  );
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)?.textContent).toBe("Edit settings");
+  expect(document.getElementById(dialog.getAttribute("aria-describedby")!)?.textContent).toBe(
+    "Changes affect this project.",
+  );
+  const escape = () =>
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  escape();
+  await nextTick();
+  expect(open.value).toBe(true);
+  persistent.value = false;
+  await nextTick();
+  escape();
+  await vi.waitFor(() => expect(open.value).toBe(false));
+});
+
+it("switches named tab panels with the keyboard", async () => {
+  const active = ref("source");
+  const root = mount(() =>
+    h(
+      UiTabs,
+      {
+        label: "Settings",
+        items: [
+          { label: "Source", value: "source" },
+          { label: "Target", value: "target" },
+        ],
+        modelValue: active.value,
+        "onUpdate:modelValue": (value) => (active.value = value),
+      },
+      { source: () => "First", target: () => "Second" },
+    ),
+  );
+  await nextTick();
+  const tabs = root.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  tabs[0].focus();
+  tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(active.value).toBe("target"));
+  expect(root.querySelector('[role="tabpanel"]:not([hidden])')?.textContent).toBe("Second");
+});

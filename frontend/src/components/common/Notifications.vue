@@ -1,35 +1,21 @@
 <script setup lang="ts">
 import { truncate } from "@/helpers/filters";
 import { useNotificationsStore } from "@/stores";
+import { type ToastMessage, type Tone, UiToasts } from "@company/ui";
+import { computed } from "vue";
 
-defineProps({
-  timeout: {
-    type: [Number, String],
-    default: 5000,
-  },
-});
-
-const notificationsStore = useNotificationsStore();
-
-const onChanged = (id: string, model: boolean) => !model && notificationsStore.removeNotification(id);
+const store = useNotificationsStore();
+const tones: Record<string, Tone> = { error: "danger", warning: "warning", success: "success", info: "info" };
+const messages = computed<ToastMessage[]>(() =>
+  store.notifications.map(({ id, message, color, timeout }) => ({
+    id,
+    message: truncate(message, 1024, "..."),
+    tone: tones[color] ?? "neutral",
+    duration: timeout,
+  })),
+);
 </script>
 
 <template>
-  <v-snackbar
-    v-for="snackbar in notificationsStore.notifications"
-    :key="snackbar.id"
-    v-model="snackbar.model"
-    variant="flat"
-    location="top center"
-    :multi-line="true"
-    :color="snackbar.color"
-    :timeout="timeout"
-    :style="{ top: `${snackbar.position + 64}px` }"
-    @update:model-value="onChanged(snackbar.id, $event)"
-  >
-    {{ truncate(snackbar.message, 1024, "...") }}
-    <template #actions>
-      <v-btn variant="text" color="primary" @click="notificationsStore.removeNotification(snackbar.id)"> close</v-btn>
-    </template>
-  </v-snackbar>
+  <UiToasts :messages="messages" @dismiss="store.removeNotification" />
 </template>

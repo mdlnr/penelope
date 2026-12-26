@@ -1,82 +1,29 @@
 <script setup lang="ts">
-import {BackupStatus, CreateRequest, DefaultService} from "@/models/api";
-import {useNotificationsStore} from "@/stores";
-import {computed, ref, watch} from "vue";
-import Notification from "@/models/notification";
+import { type Backup, BackupStatus, DefaultService } from "@/models/api";
+import { UiBadge, UiProgress } from "@company/ui";
 
-const notificationsStore = useNotificationsStore();
+import { useBackupPreview } from "./useBackupPreview";
 
-const props = defineProps<{ backup: CreateRequest | undefined }>();
-
-const isLoading = ref(false);
-const complianceChecks = ref<
-  {
-    field?: string;
-    passed?: boolean;
-    description?: string;
-    details?: string;
-  }[]
->([]);
-
-const backupStatusIsDeleted = computed(() => {
-  return props.backup?.status === BackupStatus.BACKUP_DELETED;
-});
-
-const updateData = () => {
-  if (props.backup === undefined) {
-    isLoading.value = false;
-    complianceChecks.value = [];
-    return;
-  }
-  isLoading.value = true;
-  complianceChecks.value = [];
-
-  if (!backupStatusIsDeleted.value) {
-    DefaultService.postBackupsCompliance(props.backup)
-      .then((resp) => {
-        complianceChecks.value = resp.checks ?? [];
-      })
-      .catch(() => {
-        notificationsStore.addNotification(
-          new Notification({
-            message: `Could not make compliance check for backup`,
-            color: "warning",
-          })
-        );
-      })
-      .finally(() => {
-        isLoading.value = false;
-      });
-  }
-};
-
-updateData();
-watch(
-  () => props.backup,
-  () => {
-    updateData();
-  },
+const props = defineProps<{ backup?: Backup }>();
+const { result, loading } = useBackupPreview(
+  () => (props.backup?.status === BackupStatus.BACKUP_DELETED ? undefined : props.backup),
+  DefaultService.postBackupsCompliance,
+  "Could not check backup compliance.",
 );
 </script>
 
 <template>
-  <template v-if="!backupStatusIsDeleted && (complianceChecks.length > 0 || isLoading)">
-    <h4>Compliance checks</h4>
-    <v-progress-linear v-if="isLoading" indeterminate/>
-    <v-list>
-      <v-list-item v-for="(check, idx) in complianceChecks" :key="idx">
-        <v-list-item-title class="text-wrap">
+  <section v-if="loading || result?.checks?.length">
+    <h3 class="font-semibold">Compliance checks</h3>
+    <UiProgress v-if="loading" label="Checking compliance" />
+    <ul class="divide-y divide-border">
+      <li v-for="(check, idx) in result?.checks" :key="idx" class="flex items-start justify-between gap-3 py-3">
+        <div>
           {{ check.description }}
-        </v-list-item-title>
-        <v-list-item-subtitle class="text-wrap">
-          {{ check.details }}
-        </v-list-item-subtitle>
-        <template v-slot:append>
-          <v-icon :color="check.passed ? 'success' : 'error'">
-            {{ check.passed ? "mdi-check" : "mdi-close" }}
-          </v-icon>
-        </template>
-      </v-list-item>
-    </v-list>
-  </template>
+          <p class="text-muted-foreground">{{ check.details }}</p>
+        </div>
+        <UiBadge :tone="check.passed ? 'success' : 'danger'">{{ check.passed ? "Passed" : "Failed" }}</UiBadge>
+      </li>
+    </ul>
+  </section>
 </template>

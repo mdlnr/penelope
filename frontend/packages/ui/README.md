@@ -1,0 +1,123 @@
+# @company/ui
+
+Version 0.1.0 provides Vue 3.5 components, framework-independent CSS tokens, and optional Tailwind CSS v4 utilities. The components use native form controls and Reka UI for dialogs, tabs, toasts, and tag editing. The package has no router, application store, API client, or global plugin.
+
+## Use in a Vue app
+
+In this workspace, depend on `"@company/ui": "workspace:*"`. For another app, run `pnpm --filter @company/ui pack --pack-destination /tmp` from the frontend directory, then run `pnpm add /tmp/company-ui-0.1.0.tgz` in the consuming app. The tarball contains compiled ES modules and type declarations.
+
+Import the styles once in your entry point.
+
+```ts
+import "@company/ui/styles.css";
+```
+
+Use named imports in each component. The following example submits a labeled form from a dialog footer.
+
+```vue
+<script setup lang="ts">
+import { UiButton, UiDialog, UiInput } from "@company/ui";
+import { ref, useId } from "vue";
+
+const emit = defineEmits<{ create: [name: string] }>();
+const formId = useId();
+const open = ref(false);
+const name = ref("");
+
+function submit() {
+  emit("create", name.value);
+  name.value = "";
+  open.value = false;
+}
+</script>
+
+<template>
+  <UiButton @click="open = true">New project</UiButton>
+  <UiDialog v-model="open" title="New project" size="sm">
+    <form :id="formId" @submit.prevent="submit">
+      <UiInput v-model="name" label="Project name" required />
+    </form>
+    <template #footer>
+      <UiButton variant="outline" @click="open = false">Cancel</UiButton>
+      <UiButton :form="formId" type="submit">Create project</UiButton>
+    </template>
+  </UiDialog>
+</template>
+```
+
+## Themes and CSS
+
+Light is the default. Set `data-theme="dark"` or `data-theme="light"` on the document element so dialogs and notifications rendered outside the app root inherit the same palette. Override tokens after the stylesheet import. Apps using other frameworks can import just `@company/ui/tokens.css`.
+
+| Purpose              | Examples                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------- |
+| Surfaces and borders | `--ui-canvas`, `--ui-surface`, `--ui-subtle`, `--ui-border`, `--ui-input-border`                |
+| Copy and actions     | `--ui-ink`, `--ui-muted`, `--ui-primary`, `--ui-on-primary`, `--ui-primary-hover`, `--ui-focus` |
+| Feedback             | `--ui-info`, `--ui-success`, `--ui-warning`, `--ui-danger` and matching `-bg` tokens            |
+| Typography           | `--ui-font`, `--ui-mono`, `--ui-text-xs` through `--ui-text-xl`                                 |
+| Layout               | `--ui-space-1` through `--ui-space-6`, `--ui-space-8`, `--ui-radius`, `--ui-control-height`     |
+
+For Tailwind CSS v4, use the following imports in the application stylesheet instead of the JavaScript style import. The bridge exposes utilities such as `bg-surface`, `text-muted-foreground`, and `border-border`. Component styles ship as CSS and need no source scanning.
+
+```css
+@import "tailwindcss";
+@import "@company/ui/styles.css";
+@import "@company/ui/tailwind.css";
+```
+
+## Component contracts
+
+| Component    | Public interface                                                                                                                                                                              |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| UiAppShell   | `#brand`, `#actions`, and main content. Includes a skip link.                                                                                                                                 |
+| UiPageHeader | `title` renders the page heading. Use `#actions` for page-level controls and the default slot for context.                                                                                    |
+| UiCard       | Optional `#header` and `#footer`. Set `flush` to remove body padding around tables.                                                                                                           |
+| UiButton     | `variant` accepts primary, outline, ghost, or danger. `size` accepts md, sm, or icon. Defaults to `type="button"`. `loading` disables clicks. Give every icon-only button an accessible name. |
+| UiBadge      | `tone` accepts neutral, info, success, warning, or danger. Optional `dot`. Include readable status text.                                                                                      |
+| UiField      | Requires `label`. The default slot exposes `id` and `describedby` to connect a custom control to its label and help.                                                                          |
+| UiInput      | `v-model` emits strings, or numbers for `type="number"`. Clearing a number emits `undefined`. Optional `#prefix`.                                                                             |
+| UiTextarea   | String `v-model`. Pass native attributes such as `rows` and `readonly`.                                                                                                                       |
+| UiSelect     | String `v-model`. Pass `options` as strings or `Choice` objects with `label`, `value`, and optional `disabled`. Empty selection emits `undefined`.                                            |
+| UiCheckbox   | Boolean `v-model`, `label`, optional `hint`, `hideLabel`, and `disabled`.                                                                                                                     |
+| UiTagsInput  | String-array `v-model`. Enter, comma, and blur commit a value. Each item has a remove button.                                                                                                 |
+| UiDialog     | Boolean `v-model`, required `title`, optional `description`, `size` sm/md/lg, `loading`, and `#footer`. Use `persistent` to block outside dismissal and Escape during a pending operation.    |
+| UiTabs       | String `v-model` matching an entry in `items: Choice[]`. Provide a `label` and slots named by value, or a default slot receiving `item`.                                                      |
+| UiToasts     | Pass a list of `ToastMessage` objects with stable `id`, `message`, optional `tone` and `duration` in milliseconds. Remove each item by ID on `@dismiss`.                                      |
+| UiProgress   | Optional accessible `label`. Omit `value` for indeterminate work or pass a percentage.                                                                                                        |
+| UiEmptyState | `title`, optional `description`, decorative `#icon`, and default slot for the next action.                                                                                                    |
+| UiDataTable  | Required `label`, `columns`, `rows`, and `rowKey`. Supports `query`, `loading`, `pageSize`, and a custom `#empty` state.                                                                      |
+
+Always supply a label for form controls. `hideLabel` keeps the label accessible. Inputs, selects, and textareas support native HTML constraints such as `required`. A field's `error` message replaces its hint. Application code owns validation beyond native constraints.
+
+## Tables
+
+```vue
+<script setup lang="ts">
+import { type TableColumn, UiBadge, UiDataTable } from "@company/ui";
+
+type Team = { id: string; name: string; active: boolean };
+defineProps<{ rows: Team[]; search: string }>();
+const columns: TableColumn<Team>[] = [
+  { key: "name", label: "Team" },
+  { key: "status", label: "Status", value: (row) => (row.active ? "Active" : "Paused") },
+];
+</script>
+
+<template>
+  <UiDataTable label="Teams" :rows="rows" :columns="columns" :query="search" :row-key="(row) => row.id">
+    <template #status="{ row, value }">
+      <UiBadge :tone="row.active ? 'success' : 'warning'">{{ value }}</UiBadge>
+    </template>
+  </UiDataTable>
+</template>
+```
+
+Each column uses `row[key]` or its `value(row)` accessor for rendering, filtering, and sorting. A slot matching the column key receives `row` and `value`. Set `sortable: false` on action columns. Selection state belongs to the consuming app, which can add a checkbox column and apply domain-specific permissions.
+
+For server pagination, provide `total` including zero and pass only the current page as `rows`. Listen for `@page-change` with `{ page, pageSize }`. The first request fires on mount with page 1. Convert to zero-based offsets at the API boundary if needed. The server owns filtering and sorting. The default page size is 25.
+
+## Contributing
+
+Run `pnpm catalog` from the frontend directory to review the components without the Penelope API. Run `pnpm test`, `pnpm ui:build`, and `pnpm catalog:build` before packing. Add interaction tests under `packages/ui/tests` and examples under `catalog`. Check keyboard focus, narrow layouts, both themes, and loading, empty, and error states.
+
+Keep product-specific data fetching and permissions in the consumer. Treat component props, events, slots, CSS entry points, and semantic tokens as the shared public API. Document breaking changes alongside a version bump and migration example.

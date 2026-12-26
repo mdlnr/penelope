@@ -1,0 +1,21 @@
+/* Optional Tailwind CSS v4 bridge. Keep the semantic palette in tokens.css. */
+@theme inline {
+  --font-sans: var(--ui-font);
+  --font-heading: var(--ui-font-heading);
+  --font-mono: var(--ui-mono);
+  --color-canvas: var(--ui-canvas);
+  --color-surface: var(--ui-surface);
+  --color-subtle: var(--ui-subtle);
+  --color-border: var(--ui-border);
+  --color-foreground: var(--ui-ink);
+  --color-muted-foreground: var(--ui-muted);
+  --color-primary: var(--ui-primary);
+  --color-primary-foreground: var(--ui-on-primary);
+  --color-info: var(--ui-info);
+  --color-success: var(--ui-success);
+  --color-warning: var(--ui-warning);
+  --color-destructive: var(--ui-danger);
+  --color-ring: var(--ui-focus);
+  --radius-control: var(--ui-radius);
+  --radius-panel: var(--ui-radius-lg);
+}

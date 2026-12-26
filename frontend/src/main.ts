@@ -1,11 +1,8 @@
-/**
- * main.ts
- *
- * Bootstraps Vuetify and other plugins then mounts the App`
- */
 import App from "@/App.vue";
 import { registerPlugins } from "@/plugins";
 import { createApp } from "vue";
+
+import "./app.css";
 
 const app = createApp(App);
 registerPlugins(app);

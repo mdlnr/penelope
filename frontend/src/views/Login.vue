@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { useNavigate } from "@/router/navigate";
 import { usePrincipalStore, useRouteStore } from "@/stores";
+import { UiButton, UiDialog } from "@company/ui";
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
-let loginWaitDialog = ref(true);
-let loginFailed = ref(false);
+const loginWaitDialog = ref(true);
+const loginFailed = ref(false);
 
 const retryLogin = () => location.reload();
 
@@ -30,23 +31,14 @@ onMounted(() => {
 </script>
 
 <template>
-  <v-container :fluid="true">
-    <v-row justify="center">
-      <v-dialog v-model="loginWaitDialog" :persistent="true" max-width="290">
-        <v-card v-if="loginFailed">
-          <v-card-title class="headline"> Login failed</v-card-title>
-          <v-card-text class="pa-2"> Error while obtaining user info.</v-card-text>
-          <v-card-actions>
-            <v-spacer />
-            <v-btn color="primary" variant="text" @click="retryLogin"> Retry</v-btn>
-          </v-card-actions>
-        </v-card>
-        <v-card v-else>
-          <v-card-title class="headline"> Obtaining user data</v-card-title>
-          <v-progress-linear :indeterminate="true" class="mb-0" />
-          <v-card-text class="pa-2"> Please wait until dialog close.</v-card-text>
-        </v-card>
-      </v-dialog>
-    </v-row>
-  </v-container>
+  <UiDialog
+    v-model="loginWaitDialog"
+    persistent
+    size="sm"
+    :loading="!loginFailed"
+    :title="loginFailed ? 'Login failed' : 'Signing in'"
+    :description="loginFailed ? 'Could not load your user information.' : 'Loading your account…'"
+  >
+    <UiButton v-if="loginFailed" @click="retryLogin">Retry</UiButton>
+  </UiDialog>
 </template>

@@ -1,31 +1,21 @@
-// Plugins
+import tailwindcss from "@tailwindcss/vite";
 import vuePlugin from "@vitejs/plugin-vue";
-import { URL, fileURLToPath } from "node:url";
-// Utilities
-import { defineConfig } from "vite";
-import vuetify, { transformAssetUrls } from "vite-plugin-vuetify";
 import fs from "fs";
+import { URL, fileURLToPath } from "node:url";
 import path from "path";
+import { defineConfig } from "vite";
 
 let viteProxyRequestHeaders = {};
 try {
   // Load the custom headers from the vite.local-http-headers.json file for local requests.
   viteProxyRequestHeaders = JSON.parse(fs.readFileSync(path.resolve("vite.local-http-headers.json"), "utf-8"));
-} catch (e) {
-  console.log("Did not load vite.env.json file.");
+} catch {
+  console.log("Did not load vite.local-http-headers.json file.");
 }
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [
-    vuePlugin({
-      template: { transformAssetUrls },
-    }),
-    // https://github.com/vuetifyjs/vuetify-loader/tree/master/packages/vite-plugin#readme
-    vuetify({
-      autoImport: true,
-    }),
-  ],
+  plugins: [vuePlugin(), tailwindcss()],
   define: { "process.env": {} },
   resolve: {
     alias: {
@@ -39,7 +29,7 @@ export default defineConfig({
       "/api": {
         target: "http://localhost:8081",
         changeOrigin: true,
-        headers: viteProxyRequestHeaders
+        headers: viteProxyRequestHeaders,
       },
     },
   },

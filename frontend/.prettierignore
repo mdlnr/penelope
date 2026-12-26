@@ -1,1 +1,6 @@
 src/models/api/*
+
+catalog/dist/
+packages/ui/dist/
+
+demo/output/
