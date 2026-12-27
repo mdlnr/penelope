@@ -459,14 +459,14 @@ func prepareSink(ctxIn context.Context, cloudStorageClient gcs.CloudStorageClien
 		}
 
 		err = cloudStorageClient.CreateBucket(ctx, gcs.CloudStorageBucket{
-			backup.TargetProject,
-			backup.Sink,
-			backup.Region,
-			backup.DualRegion,
-			backup.StorageClass,
-			lifetimeInDays,
-			backup.ArchiveTTM,
-			gcs.NewLabels(util.PascalCaseToSnakeCase(backup.Type.String()), backup.ID, backup.SourceProject),
+			Project:        backup.TargetProject,
+			Bucket:         backup.Sink,
+			Location:       backup.Region,
+			DualLocation:   backup.DualRegion,
+			StorageClass:   backup.StorageClass,
+			LifetimeInDays: lifetimeInDays,
+			ArchiveTTM:     backup.ArchiveTTM,
+			Labels:         gcs.NewLabels(util.PascalCaseToSnakeCase(backup.Type.String()), backup.ID, backup.SourceProject),
 		})
 		if err != nil {
 			return err

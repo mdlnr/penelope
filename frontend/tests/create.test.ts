@@ -91,8 +91,7 @@ it("compares all strategies without changing the draft and closes help before th
   const compare = button("Compare strategies");
   const tooltip = () => document.querySelector('[role="tooltip"]')?.textContent;
   compare.focus();
-  await nextTick();
-  expect(tooltip()).toMatch(/Recurring snapshot.+One-time snapshot.+Hourly mirror/);
+  await vi.waitFor(() => expect(tooltip()).toMatch(/Recurring snapshot.+One-time snapshot.+Hourly mirror/));
   expect(field("Strategy").value).toBe("");
   compare.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(tooltip()).toBeUndefined());

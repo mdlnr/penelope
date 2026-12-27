@@ -6,7 +6,6 @@
     "emitDeclarationOnly": true,
     "rootDir": "./src",
     "outDir": "./dist",
-    "baseUrl": ".",
     "paths": {}
   },
   "include": ["src/**/*.ts", "src/**/*.vue"]

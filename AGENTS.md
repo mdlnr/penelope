@@ -24,7 +24,7 @@ When changing the contract, align the schema with the server, run `pnpm openapi:
 
 ## Frontend
 
-Run these commands from `frontend/` with Node.js 24 and the pnpm version pinned in `package.json`.
+Run these commands from `frontend/` with Node.js 26.15.1 LTS and the pnpm version pinned in `package.json`.
 
 - Install with `pnpm install --frozen-lockfile`. Start `pnpm serve:mock` and open the URL Vite prints (default port 9051). Reload to reset the data. `pnpm serve` proxies `/api` to the Go server on port 8081.
 - Try `?scenario=empty`, `?scenario=large` or `?scenario=error` for the affected workflow. See [mock scenarios](frontend/README.md#testing-penelope-with-mock-data). Fixtures live in `src/mocks/data.ts` and request handling in `src/mocks/api.ts`. Keep them isolated to mock mode.

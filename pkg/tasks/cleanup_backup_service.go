@@ -22,9 +22,16 @@ import (
 
 const maxMirrorRevisionLifetimeInWeeks = 4
 
+type bucketEventReader interface {
+	IterateOverBucketObjectEvents(context.Context, *repository.Backup, string, time.Time, time.Time, func([]logging.BucketObjectEvent, logging.ObjectEvent) error) (time.Time, error)
+	Close()
+}
+
 type cleanupBackupService struct {
 	scheduleProcessor   processor.ScheduleProcessor
 	tokenSourceProvider impersonate.TargetPrincipalForProjectProvider
+	newEventReader      func(context.Context, *repository.Backup) (bucketEventReader, error)
+	newMirrorStorage    func(context.Context, string) (gcs.CloudStorageClient, error)
 }
 
 func newCleanupExpiredSinkService(ctxIn context.Context, tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialsProvider secret.SecretProvider) (*cleanupBackupService, error) {
@@ -39,6 +46,12 @@ func newCleanupExpiredSinkService(ctxIn context.Context, tokenSourceProvider imp
 	return &cleanupBackupService{
 		scheduleProcessor:   scheduleProcessor,
 		tokenSourceProvider: tokenSourceProvider,
+		newEventReader: func(ctx context.Context, backup *repository.Backup) (bucketEventReader, error) {
+			return logging.NewLoggingClient(ctx, tokenSourceProvider, backup.SourceProject, backup.TargetProject)
+		},
+		newMirrorStorage: func(ctx context.Context, project string) (gcs.CloudStorageClient, error) {
+			return gcs.NewCloudStorageClient(ctx, tokenSourceProvider, project)
+		},
 	}, nil
 }
 
@@ -294,13 +307,13 @@ func (j *cleanupBackupService) syncCloudStorageEventsForBackup(ctxIn context.Con
 
 	glog.Infof("Syncing cloud events storage objects for backup: %s", backup.ID)
 
-	client, err := logging.NewLoggingClient(ctx, j.tokenSourceProvider, backup.SourceProject, backup.TargetProject)
+	client, err := j.newEventReader(ctx, backup)
 	if err != nil {
 		return errors.Wrap(err, fmt.Sprintf("could not instantiate LoggingClient for project %s", backup.TargetProject))
 	}
 	defer client.Close()
 
-	gcsClient, err := gcs.NewCloudStorageClient(ctx, j.tokenSourceProvider, backup.TargetProject)
+	gcsClient, err := j.newMirrorStorage(ctx, backup.TargetProject)
 	if err != nil {
 		return errors.Wrap(err, fmt.Sprintf("could not instantiate CloudStorageClient for project %s", backup.TargetProject))
 	}
@@ -366,7 +379,7 @@ func (j *cleanupBackupService) deleteExpiredObjectsFromTrashcan(ctxIn context.Co
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupBackupService).deleteExpiredObjectsFromTrashcan")
 	defer span.End()
 
-	gcsClient, err := gcs.NewCloudStorageClient(ctx, j.tokenSourceProvider, backup.TargetProject)
+	gcsClient, err := j.newMirrorStorage(ctx, backup.TargetProject)
 	if err != nil {
 		return errors.Wrap(err, fmt.Sprintf("could not instantiate CloudStorageClient for project %s", backup.TargetProject))
 	}

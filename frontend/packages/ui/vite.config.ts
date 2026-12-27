@@ -5,6 +5,6 @@ export default defineConfig({
   plugins: [vue()],
   build: {
     lib: { entry: "src/index.ts", formats: ["es"], fileName: () => "index.js" },
-    rollupOptions: { external: ["vue", "reka-ui", "@lucide/vue"] },
+    rolldownOptions: { external: ["vue", "reka-ui", "@lucide/vue"] },
   },
 });
