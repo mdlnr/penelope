@@ -1,21 +1,22 @@
 import { formatDays, isDeleted } from "@/helpers/backups";
+import { locale, t } from "@/i18n";
 import { type Backup, BackupStatus, BackupStrategy, type DefaultService } from "@/models/api";
+import { computed } from "vue";
 
 type Costs = NonNullable<Awaited<ReturnType<typeof DefaultService.postBackupsCalculate>>["costs"]>;
 type Checks = NonNullable<Awaited<ReturnType<typeof DefaultService.postBackupsCompliance>>["checks"]>;
 
 export function estimateUnavailable(backup: Backup) {
-  if (backup.status === BackupStatus.FINISHED) return "Cost estimates are unavailable for finished backups.";
-  if (isDeleted(backup)) return "Cost estimates are unavailable for deleted backups.";
-  if (backup.bigquery_options?.use_native_table_snapshots)
-    return "The Cloud Storage estimator does not cover native BigQuery snapshots.";
+  if (backup.status === BackupStatus.FINISHED) return "finished";
+  if (isDeleted(backup)) return "deleted";
+  if (backup.bigquery_options?.use_native_table_snapshots) return "native";
   return "";
 }
 
 export function formatCost(amount?: number, currency?: string) {
   if (amount == null || !Number.isFinite(amount)) return "—";
   const formatter = new Intl.NumberFormat(
-    "en-US",
+    locale.value,
     currency && /^[a-z]{3}$/i.test(currency)
       ? { style: "currency", currency }
       : { minimumFractionDigits: 2, maximumFractionDigits: 2 },
@@ -32,7 +33,7 @@ function formatSize(bytes: number) {
     bytes /= 1024;
     unit++;
   }
-  return bytes.toLocaleString("en-US", { maximumFractionDigits: 2 }) + " " + units[unit];
+  return bytes.toLocaleString(locale.value, { maximumFractionDigits: 2 }) + " " + units[unit];
 }
 
 // This range is a local approximation, separate from the API's storage figures.
@@ -60,7 +61,7 @@ export function storageEstimate(backup: Backup, costs?: Costs | null) {
         period,
         currency,
         amount: formatCost(point.cost, currency),
-        label: days ? formatDays(days) : period == null ? "Unknown period" : "Month " + period,
+        label: days ? formatDays(days) : period == null ? t("cost.unknown") : t("cost.period", { period }),
       };
     })
     .sort((a, b) => (a.period ?? Infinity) - (b.period ?? Infinity));
@@ -82,7 +83,7 @@ export function storageEstimate(backup: Backup, costs?: Costs | null) {
     points,
     canChart,
     currency,
-    title: !days && last?.period != null ? "Month " + last.period + " storage" : "Storage estimate",
+    title: !days && last?.period != null ? t("cost.periodTitle", { period: last.period }) : t("cost.estimate"),
     amount: Number.isFinite(last?.cost) ? last?.amount : undefined,
     size: size != null ? formatSize(size) : undefined,
     transfer: size && points.every((point) => point.currency === "EUR") ? transferRange(size) : undefined,
@@ -91,31 +92,34 @@ export function storageEstimate(backup: Backup, costs?: Costs | null) {
 
 export type StorageEstimate = ReturnType<typeof storageEstimate>;
 
-const fieldLabels = new Map([
-  ["target.region", "the storage region"],
-  ["request.Project", "the source project"],
-  ["request.Target", "the backup project"],
-  ["snapshot_options.frequency_in_hours", "the snapshot interval"],
-]);
+const fieldLabels = computed(
+  () =>
+    new Map([
+      ["target.region", t("checks.region")],
+      ["request.Project", t("checks.project")],
+      ["request.Target", t("checks.target")],
+      ["snapshot_options.frequency_in_hours", t("checks.interval")],
+    ]),
+);
 
 // A missing result is not a failure or evidence of a pass.
-function checkStatus(passed?: boolean): "Passed" | "Failed" | "Unknown" {
-  if (passed === true) return "Passed";
-  if (passed === false) return "Failed";
-  return "Unknown";
+function checkStatus(passed?: boolean): "passed" | "failed" | "unknown" {
+  if (passed === true) return "passed";
+  if (passed === false) return "failed";
+  return "unknown";
 }
 
 export function complianceSummary(checks?: Checks | null) {
   const rows = (checks ?? []).filter(Boolean).map((check, index) => ({
     ...check,
     index,
-    title: check.description?.trim() || "Check " + (index + 1),
-    field: check.field && (fieldLabels.get(check.field) ?? check.field),
+    title: check.description?.trim() || t("checks.unnamed", { number: index + 1 }),
+    field: check.field && (fieldLabels.value.get(check.field) ?? check.field),
     status: checkStatus(check.passed),
   }));
-  const failed = rows.filter((row) => row.status === "Failed");
-  const unknown = rows.filter((row) => row.status === "Unknown");
-  const passed = rows.filter((row) => row.status === "Passed");
+  const failed = rows.filter((row) => row.status === "failed");
+  const unknown = rows.filter((row) => row.status === "unknown");
+  const passed = rows.filter((row) => row.status === "passed");
   return {
     rows: [...failed, ...unknown, ...passed],
     passed: passed.length,

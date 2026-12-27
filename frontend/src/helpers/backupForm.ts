@@ -1,4 +1,7 @@
+import { isOneTime } from "@/helpers/backups";
+import { t } from "@/i18n";
 import { type Backup, BackupStrategy, BackupType, type CreateRequest, type UpdateRequest } from "@/models/api";
+import { computed } from "vue";
 
 export function backupDraft(backup: Backup = {}) {
   const draft = {
@@ -10,7 +13,7 @@ export function backupDraft(backup: Backup = {}) {
     mirror_options: { ...backup.mirror_options },
   };
   // The API encodes one-shot backups as snapshots with a zero (often omitted) frequency.
-  if (backup.strategy === BackupStrategy.SNAPSHOT && !backup.snapshot_options?.frequency_in_hours) {
+  if (isOneTime(backup)) {
     draft.strategy = BackupStrategy.ONESHOT;
   }
   return draft;
@@ -18,11 +21,11 @@ export function backupDraft(backup: Backup = {}) {
 
 export type BackupDraft = ReturnType<typeof backupDraft>;
 
-export const strategyLabels = {
-  [BackupStrategy.SNAPSHOT]: "Recurring snapshot",
-  [BackupStrategy.ONESHOT]: "One-time snapshot",
-  [BackupStrategy.MIRROR]: "Hourly mirror",
-};
+export const strategyLabels = computed(() => ({
+  [BackupStrategy.SNAPSHOT]: t("strategy.snapshot"),
+  [BackupStrategy.ONESHOT]: t("strategy.once"),
+  [BackupStrategy.MIRROR]: t("strategy.mirror"),
+}));
 
 export function allowsNativeSnapshots(draft: BackupDraft) {
   return (
@@ -55,11 +58,11 @@ export function filterConflict(draft: BackupDraft) {
 export function filterSummary(draft: BackupDraft) {
   const { include, exclude } = backupFilters(draft);
   const scope = include?.length
-    ? `${include.length} included`
+    ? t("common.includedCount", include.length)
     : draft.type === BackupType.BIG_QUERY
-      ? "All tables"
-      : "All paths";
-  return exclude?.length ? `${scope} · ${exclude.length} excluded` : scope;
+      ? t("common.allTables")
+      : t("common.allPaths");
+  return exclude?.length ? [scope, t("common.excludedCount", exclude.length)].join(" · ") : scope;
 }
 
 export function createPayload(draft: BackupDraft): CreateRequest {

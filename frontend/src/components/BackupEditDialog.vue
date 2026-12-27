@@ -5,6 +5,7 @@ import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { useBackup } from "@/components/useBackup";
 import { backupDraft, filterConflict, updatePayload } from "@/helpers/backupForm";
 import { backupError, isDeleted, sourceName } from "@/helpers/backups";
+import { t } from "@/i18n";
 import { DefaultService, type UpdateRequest } from "@/models/api";
 import { UiButton } from "@company/ui";
 import { computed, nextTick, ref, useId, watch } from "vue";
@@ -65,7 +66,7 @@ async function save() {
     if (props.id === id) emit("close");
     emit("updated");
   } catch (error) {
-    if (props.id === id) saveError.value = backupError(error, "Please try again.");
+    if (props.id === id) saveError.value = backupError(error, t("common.pleaseRetry"));
   } finally {
     saving.value = false;
   }
@@ -84,7 +85,7 @@ async function save() {
   >
     <template #default>
       <form :id="formId" @submit.prevent="save">
-        <p v-if="readOnly" role="status" class="mb-4 text-muted-foreground">This backup can no longer be edited.</p>
+        <p v-if="readOnly" role="status" class="mb-4 text-muted-foreground">{{ t("dialog.locked") }}</p>
         <fieldset :disabled="saving || readOnly" class="min-w-0">
           <BackupFields
             v-model="draft"
@@ -96,22 +97,24 @@ async function save() {
       </form>
       <ConfirmDialog
         v-model="confirmDiscard"
-        title="Discard changes?"
-        :message="`Your edits to ${sourceName(draft) || id} will be lost.`"
-        cancel-label="Keep editing"
-        confirm-label="Discard changes"
+        :title="t('dialog.discardEdit')"
+        :message="t('dialog.discardWarning', { name: sourceName(draft) || id })"
+        :cancel-label="t('dialog.keep')"
+        :confirm-label="t('dialog.discard')"
         @confirm="emit('close')"
       />
     </template>
     <template #footer>
       <p v-if="saveError" role="alert" class="mr-auto max-h-20 overflow-auto wrap-anywhere text-destructive">
-        Could not save. {{ saveError }}
+        {{ t("dialog.saveError", { reason: saveError }) }}
       </p>
-      <span v-else-if="changed && !saving" role="status" class="mr-auto text-muted-foreground">Unsaved changes</span>
+      <span v-else-if="changed && !saving" role="status" class="mr-auto text-muted-foreground">{{
+        t("dialog.unsaved")
+      }}</span>
       <div class="flex gap-2">
-        <UiButton variant="outline" :disabled="saving" @click="open = false">Cancel</UiButton>
+        <UiButton variant="outline" :disabled="saving" @click="open = false">{{ t("common.cancel") }}</UiButton>
         <UiButton :form="formId" type="submit" :disabled="!canSave" :loading="saving">
-          {{ saving ? "Saving…" : saveError ? "Retry save" : "Save changes" }}
+          {{ saving ? t("dialog.saving") : saveError ? t("dialog.retrySave") : t("dialog.save") }}
         </UiButton>
       </div>
     </template>

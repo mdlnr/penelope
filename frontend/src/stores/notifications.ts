@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { ApiError } from "@/models/api";
 import Notification from "@/models/notification";
 import { defineStore } from "pinia";
@@ -23,11 +24,11 @@ export const useNotificationsStore = defineStore("notifications", () => {
 
     let message;
     if (err instanceof ApiError) {
-      message = `Api call finished with status code ${err.status} and message: ${err.message}`;
+      message = t("notices.api", { code: err.status, message: err.message });
     } else if (isGenericError(err)) {
-      message = `Api call finished with status code ${err.error.code} and message: ${err.error.message}`;
+      message = t("notices.api", err.error);
     } else {
-      message = "Error during api call: " + err;
+      message = t("notices.error", { error: err });
     }
 
     addNotification(
@@ -41,8 +42,7 @@ export const useNotificationsStore = defineStore("notifications", () => {
   function showURLLengthExceededNotification(maxLength: number) {
     addNotification(
       new Notification({
-        message: `Current selection exceed the maximum URL length of ${maxLength} characters and
-          selection could not be applied.`,
+        message: t("notices.length", { maxLength }),
         color: "error",
       }),
     );

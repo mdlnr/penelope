@@ -1,9 +1,5 @@
-<script lang="ts">
-const date = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
-const time = new Intl.DateTimeFormat("en-US", { timeStyle: "medium" });
-</script>
-
 <script setup lang="ts">
+import { date, time } from "@/i18n";
 import { computed } from "vue";
 
 const props = defineProps<{ value?: string }>();

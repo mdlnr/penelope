@@ -1,5 +1,6 @@
 import { backupError } from "@/helpers/backups";
 import { canRecover, jobKey, jobSearchText, localJobDate } from "@/helpers/jobs";
+import { locale, t } from "@/i18n";
 import { type Backup, DefaultService, type Job, JobStatus } from "@/models/api";
 import type { PageRequest } from "@company/ui";
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
@@ -13,7 +14,7 @@ export function useJobs(props: { backup: Backup; recoverable?: boolean }) {
   const status = ref<string>();
   const recoveryDate = ref("");
   const latest = shallowRef<Job>();
-  const terms = computed(() => search.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean));
+  const terms = computed(() => search.value.trim().toLocaleLowerCase(locale.value).split(/\s+/).filter(Boolean));
   const filtering = computed(() => !!status.value || !!recoveryDate.value || !!terms.value.length);
   const filterKey = computed(() => JSON.stringify([props.backup.id, status.value, recoveryDate.value, terms.value]));
   const loaded = shallowRef<Job[]>([]);
@@ -21,7 +22,8 @@ export function useJobs(props: { backup: Backup; recoverable?: boolean }) {
   const dates = computed(() => loaded.value.map((job) => localJobDate(job.created)));
   const total = ref(0);
   const loading = ref(false);
-  const error = ref("");
+  const failure = shallowRef<{ reason: unknown }>();
+  const error = computed(() => (failure.value ? backupError(failure.value.reason, t("common.connection")) : ""));
   const more = ref(false);
   const rows = computed(() => {
     if (!filtering.value) return loaded.value;
@@ -62,7 +64,7 @@ export function useJobs(props: { backup: Backup; recoverable?: boolean }) {
     const page = filtered ? index : current.page - 1;
     const statuses = props.recoverable ? JobStatus.FINISHED_OK : status.value;
     retryBatch = index;
-    error.value = "";
+    failure.value = undefined;
     if (!index) {
       batch = 0;
       loaded.value = [];
@@ -102,7 +104,7 @@ export function useJobs(props: { backup: Backup; recoverable?: boolean }) {
       batch = index;
       more.value = filtered && jobs.length === batchSize && (index + 1) * batchSize < total.value;
     } catch (reason) {
-      if (active === request) error.value = backupError(reason, "Check your connection and try again.");
+      if (active === request) failure.value = { reason };
     } finally {
       if (active === request) {
         active = undefined;

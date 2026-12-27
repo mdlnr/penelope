@@ -11,8 +11,11 @@ import {
 import { onBeforeUnmount, ref, watch } from "vue";
 
 import UiField from "./UiField.vue";
+import { useUiLocale } from "./i18n/useUiLocale";
 import { formatTags, parseTagList } from "./tagClipboard";
 import type { FieldProps } from "./types";
+
+const { messages } = useUiLocale();
 
 const props = defineProps<Omit<FieldProps, "required"> & { disabled?: boolean }>();
 const model = defineModel<string[]>();
@@ -78,14 +81,14 @@ async function copyAll() {
     >
       <TagsInputItem v-for="tag in model" :key="tag" :value="tag" class="ui-tag">
         <TagsInputItemText />
-        <TagsInputItemDelete :aria-labelledby="undefined" :aria-label="`Remove ${tag} from ${label}`">
+        <TagsInputItemDelete :aria-labelledby="undefined" :aria-label="messages.tags.remove(tag, label)">
           <X aria-hidden="true" />
         </TagsInputItemDelete>
       </TagsInputItem>
       <TagsInputInput
         :aria-describedby="describedby"
         :aria-invalid="error ? true : undefined"
-        :placeholder="model?.length ? 'Add more…' : 'Type or paste'"
+        :placeholder="model?.length ? messages.tags.addMore : messages.tags.placeholder"
         @input="trackInput"
         @blur="emit('pendingChange', false)"
         @paste="pasteTags"
@@ -95,19 +98,21 @@ async function copyAll() {
         <button
           type="button"
           :disabled="disabled"
-          :aria-label="'Copy all ' + label"
+          :aria-label="messages.tags.copyLabel(label)"
           @mousedown.prevent
           @click="copyAll"
         >
-          {{ copyStatus === "copied" ? "Copied" : "Copy all" }}
+          {{ copyStatus === "copied" ? messages.tags.copied : messages.tags.copy }}
         </button>
-        <TagsInputClear :disabled="disabled" :aria-label="'Clear ' + label">Clear</TagsInputClear>
+        <TagsInputClear :disabled="disabled" :aria-label="messages.tags.clearLabel(label)">{{
+          messages.tags.clear
+        }}</TagsInputClear>
       </div>
     </TagsInputRoot>
     <span role="status" :class="copyStatus === 'failed' ? 'ui-hint' : 'ui-sr-only'">
-      <template v-if="copyStatus === 'copied'">Copied all {{ label }}.</template>
+      <template v-if="copyStatus === 'copied'">{{ messages.tags.copiedLabel(label) }}</template>
       <template v-else-if="copyStatus === 'failed'">
-        Copy unavailable. Focus the empty input and press Ctrl+C or ⌘C.
+        {{ messages.tags.copyFailed }}
       </template>
     </span>
   </UiField>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { type BackupDraft, backupFilters } from "@/helpers/backupForm";
+import { t } from "@/i18n";
 import { BackupType } from "@/models/api";
 import { UiTagsInput } from "@company/ui";
 import { computed } from "vue";
@@ -26,24 +27,16 @@ const excluded = computed({
 
 <template>
   <UiTagsInput
-    :label="tables ? 'Include tables' : 'Include paths'"
-    :help="
-      tables
-        ? 'Enter table names from this dataset, such as orders. Press Enter after each name or paste a list. Only the listed tables will be backed up.'
-        : 'Enter or paste paths relative to the bucket, such as reports/. Each path includes files in that folder and its subfolders. Penelope adds a trailing slash if needed.'
-    "
-    :hint="tables ? 'Leave empty to include all tables.' : 'Leave empty to include all paths.'"
+    :label="tables ? t('filters.includeTables') : t('filters.includePaths')"
+    :help="tables ? t('filters.tableHelp') : t('filters.pathHelp')"
+    :hint="tables ? t('filters.tablesHint') : t('filters.pathsHint')"
     v-model="included"
     @pending-change="pending = $event"
   />
   <UiTagsInput
-    :label="tables ? 'Exclude tables' : 'Exclude paths'"
-    :help="
-      tables
-        ? 'To back up the dataset except for a few tables, leave Include tables empty and enter the names to skip, such as staging_orders.'
-        : 'Enter folders to skip. For example, include reports/ and exclude reports/temp/ to skip temporary files in that subfolder.'
-    "
-    :error="conflict ? `${conflict} is also included. Remove it from one list.` : undefined"
+    :label="tables ? t('filters.excludeTables') : t('filters.excludePaths')"
+    :help="tables ? t('filters.skipTables') : t('filters.skipPaths')"
+    :error="conflict ? t('filters.conflict', { name: conflict }) : undefined"
     v-model="excluded"
     @pending-change="pending = $event"
   />

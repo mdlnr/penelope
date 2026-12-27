@@ -18,19 +18,27 @@ Use Node.js 24 LTS and the pnpm version pinned in package.json. Run commands fro
 | `pnpm build-storybook`           | Type-check and build static Storybook into `catalog/dist`          |
 | `pnpm build`                     | Type-check and bundle Penelope                                     |
 
+## Languages
+
+Choose **English** or **Deutsch** in the header. English is the default. Penelope saves the choice in `localStorage` under `penelope.locale` when storage is available. The selected language applies to the document, dialogs, notifications, search, dates, currency formatting and [shared UI controls](packages/ui/README.md#localization). Timestamps stay in the browser’s local time zone and prices keep the API currency.
+
+Penelope owns the [English](src/i18n/en.json) and [German](src/i18n/de.json) Vue I18n catalogs. Use `t("backup.create")` from `@/i18n` in templates or computed values. Pass a number for plural forms, as in `t("common.days", days)`, or named values for interpolation. Keep both catalogs in sync and run `pnpm exec vitest run tests/i18n.test.ts`.
+
+Use stable identifiers in filters, comparisons, request payloads and commands. Translate labels at display time. User data and server-provided descriptions, errors and compliance messages retain their original wording. Native input validation follows the browser language.
+
 ## Storybook
 
 Storybook runs without the Penelope API. The existing `pnpm catalog` and `pnpm catalog:build` commands remain aliases.
 
 - **Foundations** shows the brand palette, typography, charts and copyable design tokens.
-- **Components** includes generated docs and interactive examples. Change props in Controls, switch between light and dark in the toolbar and review the Accessibility panel.
+- **Components** includes generated docs and interactive examples. Change props in Controls, switch themes and languages in the toolbar and review the Accessibility panel. **Pseudo (expanded)** lengthens shared UI text and marks it with brackets to reveal clipping. The stories supply their own example data and labels.
 - **Patterns → Projects** lets you search, sort and create projects in memory. Reload to reset the sample data.
 
 Add component stories under `catalog/components` using `UiButton.stories.ts` as a starting point. Keep app-specific API calls out of stories.
 
 ## Testing Penelope with mock data
 
-Run `pnpm install --frozen-lockfile` once, then `pnpm serve:mock`. Open the URL printed by Vite. Look for **Mock data** beside the Penelope logo. The app signs in as `demo@example.com` without Go, PostgreSQL, GCP credentials or local proxy headers.
+Run `pnpm install --frozen-lockfile` once, then `pnpm serve:mock`. Open the URL printed by Vite. Look for **Mock data** or **Testdaten** in the header. The app signs in as `demo@example.com` without Go, PostgreSQL, GCP credentials or local proxy headers.
 
 | Start at                                                                  | What to try                                                                                                                         |
 | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |

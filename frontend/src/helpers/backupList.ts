@@ -1,4 +1,6 @@
-import { backupSchedule, formatBackupTime, isActive, sourceName, statusLabels } from "@/helpers/backups";
+import { strategyLabels } from "@/helpers/backupForm";
+import { backupSchedule, formatBackupTime, isActive, isOneTime, sourceName, statusLabels } from "@/helpers/backups";
+import { locale, t } from "@/i18n";
 import { type Backup, BackupStatus, BackupStrategy, BackupType } from "@/models/api";
 
 export const sourceLabels = {
@@ -11,17 +13,20 @@ export function selectable(row: Backup) {
 }
 
 export function strategyName(row: Backup) {
-  return row.strategy === BackupStrategy.ONESHOT ? "Snapshot" : row.strategy || "—";
+  if (row.strategy === BackupStrategy.MIRROR) return t("backup.mirror");
+  return row.strategy === BackupStrategy.SNAPSHOT || row.strategy === BackupStrategy.ONESHOT
+    ? t("backup.snapshot")
+    : row.strategy || "—";
 }
 
 export function destinationName(row: Backup) {
-  return row.bigquery_options?.use_native_table_snapshots ? "Native snapshot" : row.sink;
+  return row.bigquery_options?.use_native_table_snapshots ? t("backup.native") : row.sink;
 }
 
 // Include identifiers and fields available in Details, regardless of which columns fit on screen.
 export function backupSearchText(row: Backup) {
   const { bigquery_options: query, gcs_options: storage, target, type, status } = row;
-  const schedule = backupSchedule(row);
+  const strategy = isOneTime(row) ? BackupStrategy.ONESHOT : row.strategy;
   return [
     row.id,
     row.description,
@@ -36,10 +41,11 @@ export function backupSearchText(row: Backup) {
     storage?.include_prefixes?.join(" "),
     storage?.exclude_prefixes?.join(" "),
     status,
-    status && statusLabels[status],
+    status && statusLabels.value[status],
+    strategy,
+    strategy && strategyLabels.value[strategy],
     strategyName(row),
-    schedule,
-    schedule === "Once" && "One-time Oneshot",
+    backupSchedule(row),
     destinationName(row),
     row.sink,
     row.sink_project,
@@ -53,7 +59,7 @@ export function backupSearchText(row: Backup) {
   ]
     .filter(Boolean)
     .join(" ")
-    .toLocaleLowerCase();
+    .toLocaleLowerCase(locale.value);
 }
 
 export type BackupListFilters = {

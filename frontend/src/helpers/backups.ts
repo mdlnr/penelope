@@ -1,16 +1,18 @@
+import { dateTime, t } from "@/i18n";
 import { ApiError, type Backup, BackupStatus, BackupStrategy, BackupType } from "@/models/api";
 import type { Tone } from "@company/ui";
+import { computed } from "vue";
 
-export const statusLabels: Record<BackupStatus, string> = {
-  [BackupStatus.NOT_STARTED]: "Not started",
-  [BackupStatus.PREPARED]: "Prepared",
-  [BackupStatus.RUNNING]: "Running",
-  [BackupStatus.FINISHED]: "Finished",
-  [BackupStatus.PAUSED]: "Paused",
-  [BackupStatus.TO_DELETE]: "Pending deletion",
-  [BackupStatus.BACKUP_DELETED]: "Deleted",
-  [BackupStatus.BACKUP_SOURCE_DELETED]: "Source deleted",
-};
+export const statusLabels = computed<Record<BackupStatus, string>>(() => ({
+  [BackupStatus.NOT_STARTED]: t("status.NotStarted"),
+  [BackupStatus.PREPARED]: t("status.Prepared"),
+  [BackupStatus.RUNNING]: t("status.Running"),
+  [BackupStatus.FINISHED]: t("status.Finished"),
+  [BackupStatus.PAUSED]: t("status.Paused"),
+  [BackupStatus.TO_DELETE]: t("status.ToDelete"),
+  [BackupStatus.BACKUP_DELETED]: t("status.BackupDeleted"),
+  [BackupStatus.BACKUP_SOURCE_DELETED]: t("status.BackupSourceDeleted"),
+}));
 
 export const statusTones: Partial<Record<BackupStatus, Tone>> = {
   [BackupStatus.RUNNING]: "success",
@@ -32,24 +34,29 @@ export function sourceName(backup: Backup) {
   return backup.type === BackupType.BIG_QUERY ? backup.bigquery_options?.dataset : backup.gcs_options?.bucket;
 }
 
-export function backupSchedule(backup: Backup) {
-  if (!backup.strategy) return "—";
-  if (backup.strategy === BackupStrategy.MIRROR) return "Hourly";
-  const hours = backup.snapshot_options?.frequency_in_hours;
-  if (backup.strategy === BackupStrategy.ONESHOT || !hours) return "Once";
-  return hours === 1 ? "Hourly" : `Every ${hours} h`;
+export function isOneTime(backup: Backup) {
+  return (
+    backup.strategy === BackupStrategy.ONESHOT ||
+    (backup.strategy === BackupStrategy.SNAPSHOT && !backup.snapshot_options?.frequency_in_hours)
+  );
 }
 
-const dateTime = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "medium" });
+export function backupSchedule(backup: Backup) {
+  if (!backup.strategy) return "—";
+  if (backup.strategy === BackupStrategy.MIRROR) return t("backup.hourly");
+  const hours = backup.snapshot_options?.frequency_in_hours;
+  if (isOneTime(backup)) return t("backup.once");
+  return hours === 1 ? t("backup.hourly") : t("backup.everyHours", { hours });
+}
 
 export function formatDays(value: number) {
-  return `${value} ${value === 1 ? "day" : "days"}`;
+  return t("common.days", value);
 }
 
 export function formatBackupTime(value?: string) {
   if (!value) return "—";
   const timestamp = Date.parse(value);
-  return Number.isNaN(timestamp) ? value : dateTime.format(timestamp);
+  return Number.isNaN(timestamp) ? value : dateTime.value.format(timestamp);
 }
 
 export function backupError(error: unknown, fallback: string) {

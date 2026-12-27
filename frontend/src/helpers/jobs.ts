@@ -1,17 +1,19 @@
 import { formatBackupTime } from "@/helpers/backups";
+import { locale, t } from "@/i18n";
 import { type Job, JobStatus } from "@/models/api";
 import type { Tone } from "@company/ui";
+import { computed } from "vue";
 
-export const jobLabels: Record<JobStatus, string> = {
-  [JobStatus.FINISHED_OK]: "Succeeded",
-  [JobStatus.FINISHED_ERROR]: "Failed",
-  [JobStatus.FINISHED_QUOTA_ERROR]: "Quota exceeded",
-  [JobStatus.ERROR]: "Error",
-  [JobStatus.PENDING]: "Pending",
-  [JobStatus.SCHEDULED]: "Scheduled",
-  [JobStatus.NOT_SCHEDULED]: "Not scheduled",
-  [JobStatus.JOB_DELETED]: "Deleted",
-};
+export const jobLabels = computed<Record<JobStatus, string>>(() => ({
+  [JobStatus.FINISHED_OK]: t("jobStatus.success"),
+  [JobStatus.FINISHED_ERROR]: t("jobStatus.failure"),
+  [JobStatus.FINISHED_QUOTA_ERROR]: t("jobStatus.quota"),
+  [JobStatus.ERROR]: t("jobStatus.error"),
+  [JobStatus.PENDING]: t("jobStatus.pending"),
+  [JobStatus.SCHEDULED]: t("jobStatus.scheduled"),
+  [JobStatus.NOT_SCHEDULED]: t("jobStatus.unscheduled"),
+  [JobStatus.JOB_DELETED]: t("jobStatus.deleted"),
+}));
 
 export const jobTones: Partial<Record<JobStatus, Tone>> = {
   [JobStatus.SCHEDULED]: "info",
@@ -22,13 +24,13 @@ export const jobTones: Partial<Record<JobStatus, Tone>> = {
   [JobStatus.FINISHED_QUOTA_ERROR]: "danger",
 };
 
-export const jobFilters = [
+export const jobFilters = computed(() => [
   {
     value: [JobStatus.ERROR, JobStatus.FINISHED_ERROR, JobStatus.FINISHED_QUOTA_ERROR].join(","),
-    label: "All failures",
+    label: t("jobStatus.failures"),
   },
-  ...Object.entries(jobLabels).map(([value, label]) => ({ value, label })),
-];
+  ...Object.entries(jobLabels.value).map(([value, label]) => ({ value, label })),
+]);
 
 export function jobKey(job: Job) {
   return job.id || [job.foreign_job_id, job.source, job.created, job.updated].join("/");
@@ -50,13 +52,14 @@ export function localJobDate(created?: string) {
 }
 
 export function jobSearchText(job: Job, recovery = false) {
-  if (recovery) return [job.source, job.id, job.foreign_job_id].filter(Boolean).join(" ").toLocaleLowerCase();
+  if (recovery)
+    return [job.source, job.id, job.foreign_job_id].filter(Boolean).join(" ").toLocaleLowerCase(locale.value);
   return [
     job.source,
     job.id,
     job.foreign_job_id,
     job.status,
-    job.status && jobLabels[job.status],
+    job.status && jobLabels.value[job.status],
     job.created,
     job.updated,
     job.created && formatBackupTime(job.created),
@@ -64,5 +67,5 @@ export function jobSearchText(job: Job, recovery = false) {
   ]
     .filter(Boolean)
     .join(" ")
-    .toLocaleLowerCase();
+    .toLocaleLowerCase(locale.value);
 }

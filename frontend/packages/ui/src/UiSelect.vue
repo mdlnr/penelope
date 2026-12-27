@@ -2,7 +2,10 @@
 import { ChevronDown, LoaderCircle } from "@lucide/vue";
 
 import UiField from "./UiField.vue";
+import { useUiLocale } from "./i18n/useUiLocale";
 import type { Choice, FieldProps } from "./types";
+
+const { messages } = useUiLocale();
 
 defineOptions({ inheritAttrs: false });
 defineProps<
@@ -40,7 +43,9 @@ const model = defineModel<string>();
         :value="model ?? ''"
         @change="model = ($event.target as HTMLSelectElement).value || undefined"
       >
-        <option value="" :disabled="required">{{ loading ? "Loading…" : (placeholder ?? "Select…") }}</option>
+        <option value="" :disabled="required">
+          {{ loading ? messages.select.loading : (placeholder ?? messages.select.placeholder) }}
+        </option>
         <option
           v-for="option in options"
           :key="typeof option === 'string' ? option : option.value"

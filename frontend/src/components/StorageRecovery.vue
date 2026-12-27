@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import RecoveryCommands from "@/components/RecoveryCommands.vue";
 import { bucketName, transferPreview } from "@/helpers/recovery";
+import { t } from "@/i18n";
 import type { Backup } from "@/models/api";
 import { UiButton, UiInput } from "@company/ui";
 import { ArrowRight, HardDrive, Info, TriangleAlert, Undo2, X } from "@lucide/vue";
@@ -18,28 +19,25 @@ const destinationError = computed(() => {
   // Avoid alerting on each keystroke of a URI prefix or a name like "restore-…".
   const name = bucketName(value);
   if (editing.value && ("gs://".startsWith(value.toLowerCase()) || name.length < 3 || /[._-]$/.test(name))) return;
-  return preview.value.error;
+  return preview.value.error && t(`bucket.${preview.value.error}`);
 });
 const usingOriginal = computed(() => !!original.value && bucketName(destination.value) === original.value);
 function toggleOriginal() {
   destination.value = usingOriginal.value ? "" : original.value;
   document.getElementById(destinationId)?.focus();
 }
-const guidance =
-  import.meta.env.MODE === "mock"
-    ? "This demo shows a commented command. No transfer will run."
-    : "Check the destination and permissions before running the command. Penelope only checks the bucket name.";
+const guidance = computed(() => (import.meta.env.MODE === "mock" ? t("transfer.demo") : t("transfer.guidance")));
 </script>
 
 <template>
   <div class="command-view storage-recovery wrap-anywhere">
     <div class="intro">
-      <h3>Recover to a bucket</h3>
-      <p>Prepare a transfer to an existing Cloud Storage bucket.</p>
+      <h3>{{ t("transfer.title") }}</h3>
+      <p>{{ t("transfer.prepare") }}</p>
     </div>
     <div class="transfer-route">
       <div class="source">
-        <h4><HardDrive :size="16" aria-hidden="true" />Backup bucket</h4>
+        <h4><HardDrive :size="16" aria-hidden="true" />{{ t("transfer.source") }}</h4>
         <strong>gs://{{ source }}</strong>
         <p v-if="backup.sink_project">{{ backup.sink_project }}</p>
       </div>
@@ -48,8 +46,8 @@ const guidance =
         <UiInput
           :id="destinationId"
           v-model="destination"
-          label="Destination bucket"
-          placeholder="Bucket name or gs:// URI"
+          :label="t('transfer.destination')"
+          :placeholder="t('transfer.placeholder')"
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
@@ -62,17 +60,17 @@ const guidance =
           size="sm"
           variant="ghost"
           class="original-bucket"
-          :title="usingOriginal ? 'Clear destination' : original"
+          :title="usingOriginal ? t('transfer.clear') : original"
           @click="toggleOriginal"
         >
           <X v-if="usingOriginal" aria-hidden="true" /><Undo2 v-else aria-hidden="true" />
-          {{ usingOriginal ? "Use a different bucket" : "Use original bucket" }}
+          {{ usingOriginal ? t("transfer.different") : t("transfer.original") }}
         </UiButton>
       </div>
     </div>
     <div v-if="usingOriginal" class="notice warning" role="status">
       <TriangleAlert :size="17" aria-hidden="true" />
-      <span>Transferring to the original bucket may replace objects with the same name.</span>
+      <span>{{ t("transfer.warning") }}</span>
     </div>
     <div v-else class="notice">
       <Info :size="17" aria-hidden="true" />

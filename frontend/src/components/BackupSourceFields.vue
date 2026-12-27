@@ -2,6 +2,7 @@
 import type { BackupOptions } from "@/components/useBackupOptions";
 import type { BackupDraft } from "@/helpers/backupForm";
 import { sourceName } from "@/helpers/backups";
+import { t } from "@/i18n";
 import { BackupType } from "@/models/api";
 import { UiButton, UiSelect } from "@company/ui";
 import { Database, HardDrive } from "@lucide/vue";
@@ -24,11 +25,11 @@ const selectedSource = computed({
   },
 });
 const sourcePlaceholder = computed(() => {
-  if (!draft.value.type) return "Choose a type first";
-  if (!draft.value.project) return "Choose a project first";
-  if (sources.error) return "Unavailable";
-  if (!sources.data?.length) return isQuery.value ? "No datasets" : "No buckets";
-  return isQuery.value ? "Choose a dataset" : "Choose a bucket";
+  if (!draft.value.type) return t("form.chooseType");
+  if (!draft.value.project) return t("form.chooseProject");
+  if (sources.error) return t("form.unavailable");
+  if (!sources.data?.length) return isQuery.value ? t("form.noDatasets") : t("form.noBuckets");
+  return isQuery.value ? t("form.dataset") : t("form.bucket");
 });
 
 watch([() => draft.value.project, () => draft.value.type], () => {
@@ -39,7 +40,7 @@ watch([() => draft.value.project, () => draft.value.type], () => {
 
 <template>
   <fieldset class="grid grid-cols-2 gap-3 min-w-0">
-    <legend class="sr-only">Backup type</legend>
+    <legend class="sr-only">{{ t("form.type") }}</legend>
     <label v-for="type in types" :key="type.value" class="source-type">
       <component :is="type.icon" :size="18" aria-hidden="true" />
       {{ type.label }}
@@ -48,22 +49,16 @@ watch([() => draft.value.project, () => draft.value.type], () => {
   </fieldset>
   <div class="grid gap-3 min-[27rem]:grid-cols-2">
     <UiSelect
-      label="Project"
-      help="Select the project that owns the source data. Penelope chooses the destination project for you."
+      :label="t('common.project')"
+      :help="t('form.projectHelp')"
       required
-      placeholder="Choose a project"
+      :placeholder="t('form.project')"
       :options="options.projects"
       v-model="draft.project"
     />
     <UiSelect
-      :label="isQuery ? 'Dataset' : draft.type ? 'Bucket name' : 'Dataset or bucket'"
-      :help="
-        isQuery
-          ? 'Choose a dataset in the source project. Use Table filters below to narrow the backup to specific tables.'
-          : draft.type
-            ? 'Choose a bucket in the source project. Use Path filters below to limit which folders are copied.'
-            : 'Choose BigQuery for tables in a dataset or Cloud Storage for files in a bucket.'
-      "
+      :label="isQuery ? t('details.dataset') : draft.type ? t('form.bucketName') : t('form.source')"
+      :help="isQuery ? t('form.datasetHelp') : draft.type ? t('form.bucketHelp') : t('form.sourceHelp')"
       required
       :options="sources.data ?? []"
       :placeholder="sourcePlaceholder"
@@ -73,20 +68,20 @@ watch([() => draft.value.project, () => draft.value.type], () => {
     />
   </div>
   <div v-if="sources.error || (sources.data && !sources.data.length)" class="option-error" role="alert">
-    {{ sources.error || `No ${isQuery ? "datasets" : "buckets"} are available in this project.` }}
-    <UiButton variant="outline" size="sm" @click="sources.retry">Retry sources</UiButton>
+    {{ sources.error || t(isQuery ? "form.missingDatasets" : "form.missingBuckets") }}
+    <UiButton variant="outline" size="sm" @click="sources.retry">{{ t("form.retrySources") }}</UiButton>
   </div>
   <div v-if="projectInfo.error" class="option-error" role="alert">
     {{ projectInfo.error }}
-    <UiButton variant="outline" size="sm" @click="projectInfo.retry">Retry details</UiButton>
+    <UiButton variant="outline" size="sm" @click="projectInfo.retry">{{ t("form.retryDetails") }}</UiButton>
   </div>
   <dl v-else-if="projectInfo.data" class="project-info">
     <div v-if="projectInfo.data.data_owner">
-      <dt>Data owner</dt>
+      <dt>{{ t("common.owner") }}</dt>
       <dd>{{ projectInfo.data.data_owner }}</dd>
     </div>
     <div v-if="projectInfo.data.availability_class">
-      <dt>Availability class</dt>
+      <dt>{{ t("common.availability") }}</dt>
       <dd>{{ projectInfo.data.availability_class }}</dd>
     </div>
   </dl>

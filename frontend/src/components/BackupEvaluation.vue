@@ -5,6 +5,7 @@ import PricePrediction from "@/components/PricePrediction.vue";
 import { useBackupPreview } from "@/components/useBackupPreview";
 import { isDeleted } from "@/helpers/backups";
 import { complianceSummary, estimateUnavailable, storageEstimate } from "@/helpers/evaluation";
+import { t } from "@/i18n";
 import { type Backup, DefaultService } from "@/models/api";
 import { UiButton, UiCheckbox } from "@company/ui";
 import {
@@ -25,21 +26,23 @@ const costs = reactive(
   useBackupPreview(
     () => (unavailable.value ? undefined : props.backup),
     DefaultService.postBackupsCalculate,
-    "Could not estimate backup costs.",
+    () => t("cost.error"),
   ),
 );
 const compliance = reactive(
   useBackupPreview(
     () => (isDeleted(props.backup) ? undefined : props.backup),
     DefaultService.postBackupsCompliance,
-    "Could not check backup compliance.",
+    () => t("checks.error"),
   ),
 );
 const estimate = computed(() => storageEstimate(props.backup, costs.result?.costs));
-const noEstimate = computed(
-  () =>
-    unavailable.value ||
-    (estimate.value.points.some((point) => Number.isFinite(point.cost)) ? "" : "No cost estimate is available."),
+const noEstimate = computed(() =>
+  unavailable.value
+    ? t(`cost.${unavailable.value}`)
+    : estimate.value.points.some((point) => Number.isFinite(point.cost))
+      ? ""
+      : t("cost.empty"),
 );
 const checks = computed(() => complianceSummary(compliance.result?.checks));
 const checkSection = ref<InstanceType<typeof EvaluationSection>>();
@@ -47,7 +50,7 @@ const canFilter = computed(() => checks.value.issues > 0 && checks.value.passed 
 const issuesOnly = ref(false);
 const showTable = ref(false);
 const busy = computed(() => costs.loading || compliance.loading);
-const refreshLabel = computed(() => (unavailable.value ? "Refresh checks" : "Refresh costs and checks"));
+const refreshLabel = computed(() => (unavailable.value ? t("checks.refresh") : t("cost.refresh")));
 function refresh() {
   if (busy.value) return;
   if (!unavailable.value) costs.retry();
@@ -62,26 +65,30 @@ function refresh() {
         <div>
           <dt>{{ estimate.title }}</dt>
           <dd :class="{ missing: !estimate.amount }">
-            {{ costs.loading ? "Estimating…" : (estimate.amount ?? "Unavailable") }}
+            {{ costs.loading ? t("cost.estimating") : (estimate.amount ?? t("form.unavailable")) }}
           </dd>
         </div>
         <div v-if="!unavailable" class="volume">
-          <dt>Source size</dt>
+          <dt>{{ t("cost.size") }}</dt>
           <dd>{{ estimate.size ?? "—" }}</dd>
         </div>
         <div class="check-count">
-          <dt>Checks passed</dt>
-          <dd v-if="compliance.loading" class="missing">Checking…</dd>
+          <dt>{{ t("checks.passedTitle") }}</dt>
+          <dd v-if="compliance.loading" class="missing">{{ t("checks.checking") }}</dd>
           <dd v-else :class="!checks.rows.length ? 'missing' : checks.issues ? 'attention' : 'passed'">
-            <button type="button" class="jump" title="View compliance checks" @click="checkSection?.focusHeading()">
-              <span class="ui-sr-only">View compliance checks, </span>
+            <button type="button" class="jump" :title="t('checks.view')" @click="checkSection?.focusHeading()">
+              <span class="ui-sr-only">{{ t("checks.view") }}. </span>
               <template v-if="checks.rows.length">
                 <CircleAlert v-if="checks.issues" aria-hidden="true" />
                 <CircleCheck v-else aria-hidden="true" />
-                {{ checks.passed }} of {{ checks.rows.length }}
-                <span class="ui-sr-only"> passed</span>
+                <span aria-hidden="true">{{
+                  t("checks.count", { passed: checks.passed, total: checks.rows.length })
+                }}</span>
+                <span class="ui-sr-only">{{
+                  t("checks.result", { passed: checks.passed, total: checks.rows.length })
+                }}</span>
               </template>
-              <template v-else>Unavailable</template>
+              <template v-else>{{ t("form.unavailable") }}</template>
               <ChevronDown aria-hidden="true" />
             </button>
           </dd>
@@ -95,17 +102,17 @@ function refresh() {
         :title="refreshLabel"
         @click="refresh"
       >
-        <RefreshCw v-if="!busy" aria-hidden="true" /><span>Refresh</span>
+        <RefreshCw v-if="!busy" aria-hidden="true" /><span>{{ t("common.refresh") }}</span>
       </UiButton>
     </div>
 
     <div class="results">
       <EvaluationSection
-        :title="estimate.points.length > 1 ? 'Monthly estimates' : 'Estimate details'"
+        :title="estimate.points.length > 1 ? t('cost.monthly') : t('cost.details')"
         :request="costs"
-        progress="Estimating storage costs"
+        :progress="t('cost.progress')"
         :empty="noEstimate"
-        retry-label="Retry estimate"
+        :retry-label="t('cost.retry')"
       >
         <template #icon><ChartNoAxesCombined /></template>
         <template #action>
@@ -113,11 +120,11 @@ function refresh() {
             v-if="estimate.canChart"
             size="sm"
             variant="outline"
-            :aria-label="showTable ? 'Show monthly chart' : 'Show monthly table'"
+            :aria-label="showTable ? t('cost.showChart') : t('cost.showTable')"
             @click="showTable = !showTable"
           >
             <ChartSpline v-if="showTable" aria-hidden="true" /><Table2 v-else aria-hidden="true" />
-            {{ showTable ? "Chart" : "Table" }}
+            {{ showTable ? t("cost.chart") : t("cost.table") }}
           </UiButton>
         </template>
         <PricePrediction :backup="backup" :estimate="estimate" :show-table="showTable" :review="review" />
@@ -125,15 +132,15 @@ function refresh() {
 
       <EvaluationSection
         ref="checkSection"
-        title="Compliance checks"
+        :title="t('checks.title')"
         :request="compliance"
-        progress="Checking compliance"
-        :empty="checks.rows.length ? '' : 'No compliance checks are available.'"
-        retry-label="Retry checks"
+        :progress="t('checks.progress')"
+        :empty="checks.rows.length ? '' : t('checks.empty')"
+        :retry-label="t('checks.retry')"
       >
         <template #icon><ShieldCheck /></template>
         <template #action>
-          <UiCheckbox v-if="canFilter" v-model="issuesOnly" :label="'Issues only (' + checks.issues + ')'" />
+          <UiCheckbox v-if="canFilter" v-model="issuesOnly" :label="t('checks.issues', checks.issues)" />
         </template>
         <ComplianceCheck :summary="checks" :issues-only="canFilter && issuesOnly" />
       </EvaluationSection>

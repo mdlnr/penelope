@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { copyToClipboard } from "@/helpers/clipboard";
 import { detectOperatingSystem } from "@/helpers/os-detection";
+import { t } from "@/i18n";
 import { UiButton, UiTextarea } from "@company/ui";
 import { Check, Copy, Download, LoaderCircle, RefreshCw, Terminal, TriangleAlert } from "@lucide/vue";
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
@@ -67,9 +68,9 @@ async function copy() {
       const area = output.value?.querySelector("textarea");
       area?.focus();
       area?.select();
-      feedback.value = "Copy the selected text manually.";
+      feedback.value = t("commands.manual");
     } else {
-      feedback.value = "Copied to clipboard";
+      feedback.value = t("commands.copied");
       timer = setTimeout(clearFeedback, 3000);
     }
   });
@@ -87,18 +88,19 @@ function download() {
 </script>
 
 <template>
-  <section class="command-output" :class="{ 'query-commands': !storage }" aria-label="Command preview">
+  <section class="command-output" :class="{ 'query-commands': !storage }" :aria-label="t('commands.preview')">
     <div class="command-heading">
       <h3>
         <Terminal :size="18" aria-hidden="true" />
-        <template v-if="storage">Transfer command</template>
+        <template v-if="storage">{{ t("commands.transfer") }}</template>
         <template v-else
-          ><span class="long-label">Recovery commands</span><span class="short-label">Commands</span></template
+          ><span class="long-label">{{ t("commands.title") }}</span
+          ><span class="short-label">{{ t("jobs.commands") }}</span></template
         >
         <span v-if="actions.length > 1" class="count">{{ actions.length }}</span>
       </h3>
       <fieldset v-if="!storage">
-        <legend class="ui-sr-only">Command platform</legend>
+        <legend class="ui-sr-only">{{ t("commands.platform") }}</legend>
         <label v-for="item in platforms" :key="item.value">
           <input v-model="platform" class="ui-sr-only" type="radio" :name="platformGroup" :value="item.value" />
           {{ item.label }}
@@ -107,34 +109,34 @@ function download() {
     </div>
     <div ref="output" class="command-body" :aria-busy="loading || undefined">
       <div v-if="loading" role="status" class="state">
-        <LoaderCircle :size="19" class="ui-spin" aria-hidden="true" /> Generating recovery commands…
+        <LoaderCircle :size="19" class="ui-spin" aria-hidden="true" /> {{ t("commands.generating") }}
       </div>
       <div v-else-if="error" class="state error" role="alert">
         <TriangleAlert :size="19" aria-hidden="true" />
         <span>{{ error }}</span>
         <UiButton class="retry" variant="outline" size="sm" @click="$emit('retry')">
-          <RefreshCw aria-hidden="true" />Try again
+          <RefreshCw aria-hidden="true" />{{ t("common.tryAgain") }}
         </UiButton>
       </div>
       <UiTextarea
         v-else
-        label="Recovery commands"
+        :label="t('commands.title')"
         hide-label
         readonly
         spellcheck="false"
         :rows="storage ? 3 : 6"
         :model-value="text"
-        :placeholder="storage ? 'Enter a destination bucket to preview the transfer command.' : undefined"
+        :placeholder="storage ? t('commands.placeholder') : undefined"
       />
     </div>
     <div class="command-actions">
       <span role="status" :class="{ failed }">{{ feedback }}</span>
       <UiButton variant="outline" :disabled="!text" @click="download">
-        <Download aria-hidden="true" />Download .txt
+        <Download aria-hidden="true" />{{ t("commands.download") }}
       </UiButton>
       <UiButton :disabled="!text" :loading="copying" @click="copy">
         <Check v-if="feedback && !failed" aria-hidden="true" /><Copy v-else-if="!copying" aria-hidden="true" />
-        {{ storage ? "Copy command" : "Copy commands" }}
+        {{ storage ? t("commands.copy") : t("commands.copyAll") }}
       </UiButton>
     </div>
   </section>

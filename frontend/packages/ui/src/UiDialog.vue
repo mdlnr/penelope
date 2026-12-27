@@ -12,6 +12,9 @@ import {
 
 import UiButton from "./UiButton.vue";
 import UiProgress from "./UiProgress.vue";
+import { useUiLocale } from "./i18n/useUiLocale";
+
+const { messages } = useUiLocale();
 
 defineOptions({ inheritAttrs: false });
 const props = withDefaults(
@@ -54,7 +57,9 @@ function guardDismiss(event: Event) {
             <DialogDescription v-if="description">{{ description }}</DialogDescription>
           </div>
           <DialogClose v-if="!persistent" as-child>
-            <UiButton variant="ghost" size="icon" aria-label="Close dialog"><X aria-hidden="true" /></UiButton>
+            <UiButton variant="ghost" size="icon" :aria-label="messages.dialog.close"
+              ><X aria-hidden="true"
+            /></UiButton>
           </DialogClose>
         </header>
         <UiProgress v-if="loading" />

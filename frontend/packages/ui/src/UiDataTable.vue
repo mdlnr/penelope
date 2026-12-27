@@ -5,7 +5,10 @@ import { computed, nextTick, ref, watch } from "vue";
 import UiButton from "./UiButton.vue";
 import UiEmptyState from "./UiEmptyState.vue";
 import UiProgress from "./UiProgress.vue";
+import { useUiLocale } from "./i18n/useUiLocale";
 import type { PageRequest, TableColumn } from "./types";
+
+const { locale, messages } = useUiLocale();
 
 const props = defineProps<{
   label: string;
@@ -32,7 +35,8 @@ const sortKey = ref("");
 const ascending = ref(true);
 const region = ref<HTMLElement>();
 let revealAfterLoad = false;
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const collator = computed(() => new Intl.Collator(locale.value, { numeric: true, sensitivity: "base" }));
+const number = computed(() => new Intl.NumberFormat(locale.value));
 
 function value(row: Row, column: TableColumn<Row>) {
   if (column.value) return column.value(row);
@@ -74,12 +78,12 @@ function changeSort(key: string) {
 
 const matches = computed(() => {
   if (server.value) return props.rows;
-  const query = props.query?.trim().toLocaleLowerCase();
+  const query = props.query?.trim().toLocaleLowerCase(locale.value);
   const filtered = query
     ? props.rows.filter((row) =>
         props.columns.some((column) =>
           String(value(row, column) ?? "")
-            .toLocaleLowerCase()
+            .toLocaleLowerCase(locale.value)
             .includes(query),
         ),
       )
@@ -92,7 +96,7 @@ const matches = computed(() => {
     const order =
       typeof first === "number" && typeof second === "number"
         ? first - second
-        : collator.compare(String(first ?? ""), String(second ?? ""));
+        : collator.value.compare(String(first ?? ""), String(second ?? ""));
     return ascending.value ? order : -order;
   });
 });
@@ -135,7 +139,7 @@ watch(
 
 <template>
   <div class="ui-data-table" :aria-busy="loading || undefined">
-    <UiProgress v-if="loading" :label="'Loading ' + label" />
+    <UiProgress v-if="loading" :label="messages.table.loadingLabel(label)" />
     <div ref="region" class="ui-table-scroll" role="region" :aria-label="label" tabindex="0">
       <table class="ui-table" :aria-label="label">
         <thead>
@@ -188,22 +192,28 @@ watch(
       </table>
     </div>
     <template v-if="!rowsOnPage.length">
-      <UiEmptyState v-if="loading" title="Loading…" />
-      <slot v-else name="empty"><UiEmptyState title="No results" /></slot>
+      <UiEmptyState v-if="loading" :title="messages.table.loading" />
+      <slot v-else name="empty"><UiEmptyState :title="messages.table.empty" /></slot>
     </template>
     <div v-if="count" class="ui-pagination">
       <label
-        >Rows per page
+        >{{ messages.table.rowsPerPage }}
         <select v-model.number="size" class="ui-control" :disabled="loading" @change="revealPage">
-          <option v-for="option in sizes" :key="option" :value="option">{{ option }}</option>
+          <option v-for="option in sizes" :key="option" :value="option">{{ number.format(option) }}</option>
         </select>
       </label>
-      <span role="status">{{ offset + 1 }}–{{ Math.min(offset + size, count) }} of {{ count }}</span>
+      <span role="status">{{
+        messages.table.range(
+          number.format(offset + 1),
+          number.format(Math.min(offset + size, count)),
+          number.format(count),
+        )
+      }}</span>
       <div class="ui-actions">
         <UiButton
           variant="outline"
           size="icon"
-          aria-label="Previous page"
+          :aria-label="messages.table.previousPage"
           :disabled="loading || page === 1"
           @click="goToPage(page - 1)"
         >
@@ -212,7 +222,7 @@ watch(
         <UiButton
           variant="outline"
           size="icon"
-          aria-label="Next page"
+          :aria-label="messages.table.nextPage"
           :disabled="loading || page === pages"
           @click="goToPage(page + 1)"
         >

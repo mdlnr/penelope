@@ -2,6 +2,7 @@
 import SourceName from "@/components/SourceName.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { backupError, isActive, sourceName, statusLabels } from "@/helpers/backups";
+import { t } from "@/i18n";
 import { type Backup, BackupStatus, DefaultService } from "@/models/api";
 import Notification from "@/models/notification";
 import { useNotificationsStore } from "@/stores";
@@ -21,11 +22,10 @@ const canPause = computed(() => selected.value.every(isActive));
 const canDelete = computed(() =>
   selected.value.every((backup) => isActive(backup) || backup.status === BackupStatus.FINISHED),
 );
-const selectionLabel = computed(() => `${selectedCount.value} backup${selectedCount.value === 1 ? "" : "s"}`);
 
 const mixed = computed(() => !canResume.value && !canPause.value && !canDelete.value);
 const groups = computed(() =>
-  Object.entries(statusLabels).flatMap(([value, name]) => {
+  Object.entries(statusLabels.value).flatMap(([value, name]) => {
     const count = selected.value.filter((row) => row.status === value).length;
     return count ? [{ value, label: `${name} (${count})` }] : [];
   }),
@@ -38,14 +38,9 @@ async function keepGroup(status?: string) {
 }
 const deleteMessage = computed(() => {
   const count = selected.value.filter((row) => row.status === BackupStatus.NOT_STARTED).length;
-  if (count === selectedCount.value)
-    return count === 1
-      ? "This backup hasn’t started and will be deleted immediately."
-      : "These backups haven’t started and will be deleted immediately.";
-  if (count) return "Backups that haven’t started are deleted immediately. The others will be marked for deletion.";
-  return selectedCount.value === 1
-    ? "This backup will be marked for deletion."
-    : "These backups will be marked for deletion.";
+  if (count === selectedCount.value) return t("selection.immediate", count);
+  if (count) return t("selection.mixed");
+  return t("selection.marked", selectedCount.value);
 });
 async function changeStatus(next: BackupStatus) {
   if (!selectedCount.value || updating.value) return;
@@ -65,23 +60,31 @@ async function changeStatus(next: BackupStatus) {
   }
   const changed = items.length - failures.length;
   if (changed) {
-    const subject =
-      items.length === 1 ? sourceName(items[0]) || "Backup" : `${changed} backup${changed === 1 ? "" : "s"}`;
-    const message =
+    const subject = items.length === 1 ? sourceName(items[0]) || t("backup.single") : t("backup.count", changed);
+    const message = t(
       next === BackupStatus.TO_DELETE
-        ? `Deletion requested for ${subject}`
-        : `${subject} ${next === BackupStatus.PAUSED ? "paused" : "resumed"}`;
+        ? "selection.deletion"
+        : next === BackupStatus.PAUSED
+          ? "selection.paused"
+          : "selection.resumed",
+      { subject },
+    );
     notifications.addNotification(new Notification({ message, color: "success" }));
   }
   if (failures.length) {
-    const message = backupError(failures[0].reason, "Please try again.");
+    const message = backupError(failures[0].reason, t("common.pleaseRetry"));
     const names = failures
       .slice(0, 3)
       .map(({ row }) => sourceName(row) || row.id)
       .join(", ");
     notifications.addNotification(
       new Notification({
-        message: `Could not update ${failures.length} of ${items.length} (${names}${failures.length > 3 ? "…" : ""}). ${message}`,
+        message: t("selection.failure", {
+          failed: failures.length,
+          total: items.length,
+          names: names + (failures.length > 3 ? "…" : ""),
+          message,
+        }),
         color: "error",
         timeout: 10000,
       }),
@@ -93,16 +96,23 @@ async function changeStatus(next: BackupStatus) {
 }
 </script>
 <template>
-  <div role="group" aria-label="Selected backup actions" class="selection">
+  <div role="group" :aria-label="t('selection.actions')" class="selection">
     <div class="selection-controls">
-      <UiButton variant="ghost" size="sm" :disabled="updating" aria-label="Clear selection" @click="selected = []">
-        <span role="status">{{ selectedCount }} selected</span><X aria-hidden="true" />
+      <UiButton
+        variant="ghost"
+        size="sm"
+        :disabled="updating"
+        :aria-label="t('selection.clear')"
+        @click="selected = []"
+      >
+        <span role="status">{{ t("selection.selected", selectedCount) }}</span
+        ><X aria-hidden="true" />
       </UiButton>
       <UiSelect
         v-if="mixed"
-        label="Keep selected backups by status"
+        :label="t('selection.keep')"
         hide-label
-        placeholder="Keep one status"
+        :placeholder="t('selection.one')"
         :options="groups"
         @update:model-value="keepGroup"
       />
@@ -114,7 +124,7 @@ async function changeStatus(next: BackupStatus) {
           :loading="updating && canResume"
           @click="changeStatus(BackupStatus.NOT_STARTED)"
         >
-          <Play v-if="!updating || !canResume" aria-hidden="true" />Resume
+          <Play v-if="!updating || !canResume" aria-hidden="true" />{{ t("common.resume") }}
         </UiButton>
         <UiButton
           variant="outline"
@@ -123,20 +133,20 @@ async function changeStatus(next: BackupStatus) {
           :loading="updating && canPause && !showDelete"
           @click="changeStatus(BackupStatus.PAUSED)"
         >
-          <Pause v-if="!updating || !canPause || showDelete" aria-hidden="true" />Pause
+          <Pause v-if="!updating || !canPause || showDelete" aria-hidden="true" />{{ t("common.pause") }}
         </UiButton>
         <UiButton variant="danger" size="sm" :disabled="updating || !canDelete" @click="showDelete = true">
-          <Trash2 aria-hidden="true" />Delete
+          <Trash2 aria-hidden="true" />{{ t("common.delete") }}
         </UiButton>
       </div>
     </div>
-    <p v-if="mixed" role="status">Choose one status to enable bulk actions.</p>
+    <p v-if="mixed" role="status">{{ t("selection.choose") }}</p>
   </div>
   <ConfirmDialog
     v-model="showDelete"
-    :title="'Delete ' + selectionLabel + '?'"
+    :title="t('selection.delete', selectedCount)"
     :message="deleteMessage"
-    confirm-label="Delete"
+    :confirm-label="t('common.delete')"
     :loading="updating"
     @confirm="changeStatus(BackupStatus.TO_DELETE)"
   >

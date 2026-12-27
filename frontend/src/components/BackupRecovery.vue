@@ -7,6 +7,7 @@ import { backupError, formatBackupTime, isDeleted } from "@/helpers/backups";
 import { canRecover } from "@/helpers/jobs";
 import { detectOperatingSystem } from "@/helpers/os-detection";
 import { bucketError, bucketName } from "@/helpers/recovery";
+import { t } from "@/i18n";
 import { type Backup, BackupType, DefaultService, type Job } from "@/models/api";
 import { UiButton, UiEmptyState } from "@company/ui";
 import { ArrowLeft, Clock3, Database, History, Info, Maximize2, Minimize2, Terminal } from "@lucide/vue";
@@ -32,11 +33,10 @@ const dataset = computed(() =>
   [props.backup.project, props.backup.bigquery_options?.dataset].filter(Boolean).join("."),
 );
 const unavailable = computed(() => {
-  if (isDeleted(props.backup)) return "This backup was deleted.";
-  if (isStorage.value)
-    return bucketError(source.value) ? "A valid backup bucket is required to prepare a transfer." : "";
-  if (props.backup.type !== BackupType.BIG_QUERY) return "This backup type does not support recovery.";
-  return props.backup.id ? "" : "The backup ID is missing.";
+  if (isDeleted(props.backup)) return "deleted";
+  if (isStorage.value) return bucketError(source.value) ? "bucketRequired" : "";
+  if (props.backup.type !== BackupType.BIG_QUERY) return "unsupported";
+  return props.backup.id ? "" : "missing";
 });
 const isMock = import.meta.env.MODE === "mock";
 
@@ -63,14 +63,14 @@ async function loadRestore(job?: Job) {
     const response = await request;
     if (active !== request) return;
     if (response.backup_id && response.backup_id !== id) {
-      error.value = "The returned commands belong to a different backup. Try again.";
+      error.value = t("recovery.wrongBackup");
     } else {
       actions.value = response.actions?.flatMap(({ action }) => (action?.trim() ? [action] : [])) ?? [];
-      if (!actions.value.length) error.value = "No commands are available for this recovery point.";
+      if (!actions.value.length) error.value = t("recovery.noCommands");
     }
   } catch (reason) {
     if (active !== request) return;
-    error.value = backupError(reason, "Could not generate recovery commands. Please try again.");
+    error.value = backupError(reason, t("recovery.error"));
   } finally {
     if (active === request) {
       loading.value = false;
@@ -119,7 +119,7 @@ watch(
 </script>
 
 <template>
-  <UiEmptyState v-if="unavailable" title="Recovery unavailable" :description="unavailable">
+  <UiEmptyState v-if="unavailable" :title="t('recovery.unavailable')" :description="t(`recovery.${unavailable}`)">
     <template #icon><History /></template>
   </UiEmptyState>
   <StorageRecovery v-else-if="isStorage" :backup="backup" :source="source" />
@@ -138,15 +138,15 @@ watch(
         <div class="recovery-intro">
           <History :size="22" aria-hidden="true" />
           <div>
-            <h3>{{ latest ? "Latest recovery point" : "Recovery points" }}</h3>
+            <h3>{{ latest ? t("recovery.latestPoint") : t("recovery.points") }}</h3>
             <p v-if="latest?.created">
               <time :datetime="latest.created">{{ formatBackupTime(latest.created) }}</time> · {{ zone }}
             </p>
-            <p v-else-if="fetching">Finding successful jobs…</p>
-            <p v-else>Choose a successful job to preview recovery commands.</p>
+            <p v-else-if="fetching">{{ t("recovery.finding") }}</p>
+            <p v-else>{{ t("recovery.choose") }}</p>
           </div>
           <UiButton :disabled="!total || !latest" @click="loadRestore()">
-            <Terminal aria-hidden="true" />Preview latest
+            <Terminal aria-hidden="true" />{{ t("recovery.latestPreview") }}
           </UiButton>
         </div>
       </template>
@@ -154,70 +154,64 @@ watch(
     <div v-if="requested" class="command-view query-recovery wrap-anywhere">
       <div ref="toolbar" class="preview-tools">
         <UiButton variant="ghost" size="sm" @click="backToJobs">
-          <ArrowLeft aria-hidden="true" />Back to recovery points
+          <ArrowLeft aria-hidden="true" />{{ t("recovery.back") }}
         </UiButton>
         <UiButton
           v-if="actions.length"
           variant="ghost"
           size="sm"
-          :aria-label="expanded ? 'Collapse preview' : 'Expand preview'"
-          :title="expanded ? 'Collapse preview' : 'Expand preview'"
+          :aria-label="expanded ? t('recovery.collapse') : t('recovery.expand')"
+          :title="expanded ? t('recovery.collapse') : t('recovery.expand')"
           :aria-expanded="expanded"
           :aria-controls="outputId"
           @click="expanded = !expanded"
         >
           <Minimize2 v-if="expanded" aria-hidden="true" /><Maximize2 v-else aria-hidden="true" />
-          <span>{{ expanded ? "Collapse preview" : "Expand preview" }}</span>
+          <span>{{ expanded ? t("recovery.collapse") : t("recovery.expand") }}</span>
         </UiButton>
       </div>
       <p v-if="expanded" class="compact-summary">
         <strong>{{
-          selected ? (selected.created ? formatBackupTime(selected.created) : selected.id) : "Latest backup"
+          selected ? (selected.created ? formatBackupTime(selected.created) : selected.id) : t("recovery.latest")
         }}</strong>
         <template v-if="dataset"> · <SourceName :value="dataset" /></template>
       </p>
       <dl v-else class="recovery-summary">
         <div>
-          <dt><Clock3 :size="16" aria-hidden="true" />Recovery point</dt>
+          <dt><Clock3 :size="16" aria-hidden="true" />{{ t("jobs.point") }}</dt>
           <dd>
-            <strong v-if="!selected">Latest backup</strong>
+            <strong v-if="!selected">{{ t("recovery.latest") }}</strong>
             <template v-else>
               <strong v-if="selected.created"
                 ><time :datetime="selected.created">{{ formatBackupTime(selected.created) }}</time></strong
               >
-              <strong v-else>Selected job</strong>
+              <strong v-else>{{ t("recovery.selected") }}</strong>
               <p v-if="selected.created">{{ zone }}</p>
             </template>
-            <p v-if="!selected">Latest successful job at request time</p>
+            <p v-if="!selected">{{ t("recovery.atRequest") }}</p>
           </dd>
         </div>
         <div>
-          <dt><Database :size="16" aria-hidden="true" />Restore to</dt>
+          <dt><Database :size="16" aria-hidden="true" />{{ t("recovery.destination") }}</dt>
           <dd>
-            <strong><SourceName :value="dataset || 'Original BigQuery dataset'" /></strong>
+            <strong><SourceName :value="dataset || t('recovery.dataset')" /></strong>
             <p>
-              {{
-                backup.bigquery_options?.use_native_table_snapshots ? "Native table snapshots" : "Cloud Storage exports"
-              }}
+              {{ backup.bigquery_options?.use_native_table_snapshots ? t("dialog.native") : t("recovery.exports") }}
             </p>
           </dd>
         </div>
         <div v-if="selected" class="reference">
-          <dt>Reference job</dt>
+          <dt>{{ t("recovery.reference") }}</dt>
           <dd>
-            <SourceName :value="selected.source || 'Unknown table'" /> · <code>{{ selected.id }}</code>
+            <SourceName :value="selected.source || t('recovery.unknown')" /> · <code>{{ selected.id }}</code>
           </dd>
         </div>
       </dl>
       <div v-if="!expanded" class="guidance">
         <Info :size="17" aria-hidden="true" />
         <p>
-          {{
-            selected
-              ? "This time applies to the dataset. Other tables may be included."
-              : "Review the destination tables before running these commands."
-          }}
-          {{ isMock ? "Demo commands are commented out." : "Use an account with restore permissions." }}
+          {{ selected ? t("recovery.datasetTime") : t("recovery.review") }}
+          {{ isMock ? t("recovery.demo") : t("recovery.access") }}
         </p>
       </div>
       <RecoveryCommands
@@ -237,6 +231,7 @@ watch(
 <style scoped>
 .recovery-intro {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--ui-space-3);
   padding: 0.875rem var(--dialog-inset, 1rem);
@@ -250,8 +245,8 @@ dt svg,
   flex-shrink: 0;
 }
 .recovery-intro div {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 13rem;
+  overflow-wrap: anywhere;
 }
 .recovery-intro p,
 .recovery-summary p {
@@ -295,6 +290,7 @@ time {
 }
 .preview-tools {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   margin-block: -0.375rem;
 }
@@ -378,10 +374,12 @@ dd strong {
     font-size: 0.8125rem;
   }
 }
-@container summary (max-width: 21rem) {
+@container summary (max-width: 26rem) {
   .preview-tools button span {
     display: none;
   }
+}
+@container summary (max-width: 21rem) {
   .recovery-summary dt svg {
     display: none;
   }

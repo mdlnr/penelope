@@ -13,6 +13,7 @@ import {
   statusLabels,
   statusTones,
 } from "@/helpers/backups";
+import { date, t, time } from "@/i18n";
 import type { Backup } from "@/models/api";
 import Notification from "@/models/notification";
 import { useNotificationsStore } from "@/stores";
@@ -27,21 +28,19 @@ const notifications = useNotificationsStore();
 const view = ref<{ id?: string; updated?: boolean }>();
 const editId = ref<string>();
 
-const columns: TableColumn<Backup>[] = [
-  { label: "Select", key: "select", sortable: false },
-  { label: "Source", key: "source", value: sourceName },
-  { label: "Project", key: "project" },
-  { label: "Status", key: "status", value: (row) => row.status && statusLabels[row.status] },
-  { label: "Schedule", key: "schedule", value: (row) => [strategyName(row), backupSchedule(row)].join(" ") },
-  { label: "Destination", key: "destination", value: destinationName },
-  { label: "Class", key: "data_availability_class" },
-  { label: "Recovery", key: "recovery_point_objective" },
-  { label: "Created", key: "created", value: (row) => (row.created ? Date.parse(row.created) || 0 : 0) },
-  { label: "Actions", key: "actions", sortable: false, align: "end" },
-];
-const sortColumns = columns.filter((column) => column.sortable !== false);
-const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
-const time = new Intl.DateTimeFormat("en-US", { timeStyle: "medium" });
+const columns = computed<TableColumn<Backup>[]>(() => [
+  { label: t("common.select"), key: "select", sortable: false },
+  { label: t("common.source"), key: "source", value: sourceName },
+  { label: t("common.project"), key: "project" },
+  { label: t("common.status"), key: "status", value: (row) => row.status && statusLabels.value[row.status] },
+  { label: t("common.schedule"), key: "schedule", value: (row) => [strategyName(row), backupSchedule(row)].join(" ") },
+  { label: t("common.destination"), key: "destination", value: destinationName },
+  { label: t("common.class"), key: "data_availability_class" },
+  { label: t("backup.objectives"), key: "recovery_point_objective" },
+  { label: t("common.created"), key: "created", value: (row) => (row.created ? Date.parse(row.created) || 0 : 0) },
+  { label: t("common.actions"), key: "actions", sortable: false, align: "end" },
+]);
+const sortColumns = computed(() => columns.value.filter((column) => column.sortable !== false));
 const eligible = shallowRef<Backup[]>([]);
 const selectedIds = computed(() => new Set(selected.value.map((row) => row.id)));
 const allChecked = computed(
@@ -74,7 +73,7 @@ function editFromView() {
 
 function updated() {
   if (view.value) view.value.updated = true;
-  else notifications.addNotification(new Notification({ message: "Backup updated", color: "success" }));
+  else notifications.addNotification(new Notification({ message: t("backup.updated"), color: "success" }));
   emit("updated");
 }
 </script>
@@ -82,7 +81,7 @@ function updated() {
 <template>
   <UiDataTable
     class="backup-table"
-    label="Backups"
+    :label="t('backup.title')"
     :rows="rows"
     :columns="columns"
     :reset-key="filterKey"
@@ -91,22 +90,22 @@ function updated() {
     @visible-rows="pageChanged"
   >
     <template #header-select>
-      <label class="page-select" title="Select all eligible backups on this page">
+      <label class="page-select" :title="t('backup.selectEligible')">
         <input
           type="checkbox"
-          aria-label="Select backups on this page"
+          :aria-label="t('backup.selectPage')"
           :checked="allChecked"
           :indeterminate="!!selected.length && !allChecked"
           :disabled="loading || !eligible.length"
           @change="selected = allChecked ? [] : [...eligible]"
         />
-        <span aria-hidden="true">Select page</span>
+        <span aria-hidden="true">{{ t("backup.selectPageShort") }}</span>
       </label>
     </template>
     <template #select="{ row }">
       <UiCheckbox
         v-if="selectable(row)"
-        :label="'Select backup ' + (sourceName(row) || row.id)"
+        :label="t('backup.select', { name: sourceName(row) || row.id })"
         hide-label
         :disabled="loading"
         :model-value="selectedIds.has(row.id)"
@@ -130,7 +129,8 @@ function updated() {
       <span v-else>—</span>
       <div class="secondary truncate" :title="row.data_owner">
         <span v-if="row.data_availability_class" class="compact-class"
-          >Class {{ row.data_availability_class }}<template v-if="row.data_owner"> · </template></span
+          >{{ t("backup.classValue", { value: row.data_availability_class })
+          }}<template v-if="row.data_owner"> · </template></span
         >{{ row.data_owner }}
       </div>
     </template>
@@ -166,17 +166,19 @@ function updated() {
       >
     </template>
     <template #data_availability_class="{ row }">
-      <span v-if="row.data_availability_class" :title="'Availability class ' + row.data_availability_class">{{
-        row.data_availability_class
-      }}</span>
+      <span
+        v-if="row.data_availability_class"
+        :title="t('backup.availabilityValue', { value: row.data_availability_class })"
+        >{{ row.data_availability_class }}</span
+      >
       <span v-else>—</span>
     </template>
     <template #recovery_point_objective="{ row }">
       <div class="objectives">
-        <div title="Recovery point objective">
+        <div :title="t('common.rpo')">
           RPO <strong>{{ row.recovery_point_objective ? row.recovery_point_objective + " h" : "—" }}</strong>
         </div>
-        <div title="Recovery time objective">
+        <div :title="t('common.rto')">
           RTO <strong>{{ row.recovery_time_objective ? row.recovery_time_objective + " min" : "—" }}</strong>
         </div>
       </div>
@@ -189,26 +191,26 @@ function updated() {
       <span v-else>—</span>
     </template>
     <template #header-actions="{ sortKey, ascending, setSort }">
-      <span class="actions-heading">Actions</span>
+      <span class="actions-heading">{{ t("common.actions") }}</span>
       <div class="compact-sort" :data-key="sortKey">
         <select
-          aria-label="Sort backups by"
-          title="Sort backups by"
+          :aria-label="t('backup.sort')"
+          :title="t('backup.sort')"
           :disabled="loading"
           :value="sortKey"
           @change="setSort(($event.target as HTMLSelectElement).value)"
         >
-          <option value="">Sort by</option>
+          <option value="">{{ t("backup.sortBy") }}</option>
           <option v-for="column in sortColumns" :key="column.key" :value="column.key">{{ column.label }}</option>
         </select>
-        <span v-if="sortKey" aria-hidden="true">Sort by <ChevronDown :size="14" /></span>
+        <span v-if="sortKey" aria-hidden="true">{{ t("backup.sortBy") }} <ChevronDown :size="14" /></span>
         <UiButton
           v-if="sortKey"
           variant="ghost"
           size="icon"
           :disabled="loading"
-          :title="ascending ? 'Sort descending' : 'Sort ascending'"
-          :aria-label="ascending ? 'Sort descending' : 'Sort ascending'"
+          :title="ascending ? t('backup.desc') : t('backup.asc')"
+          :aria-label="ascending ? t('backup.desc') : t('backup.asc')"
           @click="setSort(sortKey, !ascending)"
         >
           <ArrowUp v-if="ascending" aria-hidden="true" /><ArrowDown v-else aria-hidden="true" />
@@ -218,8 +220,8 @@ function updated() {
     <template #actions="{ row }">
       <div class="actions">
         <UiButton
-          title="View details"
-          :aria-label="'View details for ' + (sourceName(row) || row.id)"
+          :title="t('backup.view')"
+          :aria-label="t('backup.viewFor', { name: sourceName(row) || row.id })"
           size="icon"
           variant="ghost"
           :disabled="loading || !row.id"
@@ -227,8 +229,8 @@ function updated() {
           ><Eye aria-hidden="true"
         /></UiButton>
         <UiButton
-          :title="isDeleted(row) ? 'Deleted backups are read-only' : 'Edit backup'"
-          :aria-label="'Edit backup ' + (sourceName(row) || row.id)"
+          :title="isDeleted(row) ? t('backup.readOnly') : t('backup.edit')"
+          :aria-label="t('backup.editFor', { name: sourceName(row) || row.id })"
           size="icon"
           variant="ghost"
           :disabled="loading || isDeleted(row) || !row.id"

@@ -2,6 +2,7 @@
 import SourceName from "@/components/SourceName.vue";
 import { sourceLabels } from "@/helpers/backupList";
 import { bigqueryLink, cloudStorageLink, projectLink, sourceName } from "@/helpers/backups";
+import { t } from "@/i18n";
 import { type Backup, BackupType } from "@/models/api";
 import { ArrowUpRight, ChevronDown, Database, HardDrive } from "@lucide/vue";
 import { computed } from "vue";
@@ -22,8 +23,10 @@ const excluded = computed(() =>
 const summary = computed(() => {
   const count = included.value?.length;
   const omitted = excluded.value?.length;
-  const unit = query.value ? "table" : "path";
-  return [count && `${count} ${unit}${count === 1 ? "" : "s"}`, omitted && `${omitted} excluded`]
+  return [
+    count && t(query.value ? "common.tableCount" : "common.pathCount", count),
+    omitted && t("common.excludedCount", omitted),
+  ]
     .filter(Boolean)
     .join(" · ");
 });
@@ -56,9 +59,9 @@ const summary = computed(() => {
           <span class="scope-count">{{ summary }} <ChevronDown :size="13" aria-hidden="true" /></span>
         </summary>
         <div class="scope-items">
-          <template v-for="(items, title) in { Included: included, Excluded: excluded }" :key="title">
+          <template v-for="(items, title) in { included, excluded }" :key="title">
             <template v-if="items?.length">
-              <strong>{{ title }}</strong>
+              <strong>{{ t(`common.${title}`) }}</strong>
               <ul>
                 <li v-for="item in items" :key="item">
                   <a v-if="query" :href="bigqueryLink(row.project, source, item)" target="_blank" rel="noopener">{{
