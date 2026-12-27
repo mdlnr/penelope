@@ -75,8 +75,7 @@ it("offers field help on focus or tap without submitting the form or replacing v
   expect(hours.getAttribute("aria-label")).toBe("Help for Hours");
   expect(tooltip()).toBeNull();
   hours.focus();
-  await nextTick();
-  expect(tooltip()?.textContent).toBe("Use 24 for a day.");
+  await vi.waitFor(() => expect(tooltip()?.textContent).toBe("Use 24 for a day."));
   expect(hours.getAttribute("aria-describedby")).toBe(tooltip()?.id);
   expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toBe("Enter a whole number.");
   hours.click();

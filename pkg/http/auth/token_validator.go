@@ -3,10 +3,11 @@ package auth
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/golang-jwt/jwt/v4"
-	"go.opentelemetry.io/otel"
 	"io"
 	"net/http"
+
+	"github.com/golang-jwt/jwt/v5"
+	"go.opentelemetry.io/otel"
 )
 
 // tokenValidator  defines operations for JWT token validation
@@ -29,11 +30,9 @@ func (voidTokenValidator) ValidateRequest(_ *http.Request) error {
 }
 
 const (
-	publicKeysURL  = "https://www.gstatic.com/iap/verify/public_key"
-	algorithm      = "ES256"
-	algorithmClaim = "alg"
-	keyIDClaim     = "kid"
-	issuerClaim    = "https://cloud.google.com/iap"
+	publicKeysURL = "https://www.gstatic.com/iap/verify/public_key"
+	keyIDClaim    = "kid"
+	issuerClaim   = "https://cloud.google.com/iap"
 )
 
 type publicKey []byte
@@ -65,8 +64,12 @@ func (t *jwtTokenValidator) ValidateRequest(req *http.Request) error {
 		return fmt.Errorf("jwtTokenValidator: token not found in request header %s", t.keyForToken)
 	}
 
-	claims := &tokenClaims{publicKeys: t.publicKeys, appJWTAudience: t.appJWTAudience}
-	_, err := jwt.ParseWithClaims(token, claims, t.tokenKey)
+	_, err := jwt.ParseWithClaims(token, &jwt.RegisteredClaims{}, t.tokenKey,
+		jwt.WithValidMethods([]string{jwt.SigningMethodES256.Alg()}),
+		jwt.WithIssuer(issuerClaim),
+		jwt.WithAudience(t.appJWTAudience),
+		jwt.WithIssuedAt(),
+	)
 	return err
 }
 
@@ -95,12 +98,9 @@ func decodePublicKeys(r io.Reader) (map[string]publicKey, error) {
 	return bkeys, nil
 }
 
-func (t *jwtTokenValidator) tokenKey(token *jwt.Token) (interface{}, error) {
-	if _, ok := t.tokenMethod(token); !ok {
-		return nil, fmt.Errorf("invalid algorithm: %v", token.Header[algorithmClaim])
-	}
+func (t *jwtTokenValidator) tokenKey(token *jwt.Token) (any, error) {
 	keyID, _ := token.Header[keyIDClaim].(string)
-	key := token.Claims.(*tokenClaims).publicKeys[keyID]
+	key := t.publicKeys[keyID]
 	if len(key) == 0 {
 		return nil, fmt.Errorf("no public key for %q", keyID)
 	}
@@ -109,38 +109,4 @@ func (t *jwtTokenValidator) tokenKey(token *jwt.Token) (interface{}, error) {
 		return nil, fmt.Errorf("failed to parse key: %v", err)
 	}
 	return parsedKey, nil
-}
-
-func (t *jwtTokenValidator) tokenMethod(token *jwt.Token) (jwt.SigningMethod, bool) {
-	if token.Header[algorithmClaim] != algorithm {
-		return nil, false
-	}
-	method, ok := token.Method.(*jwt.SigningMethodECDSA)
-	if !ok {
-		return nil, false
-	}
-	return method, true
-}
-
-// tokenClaims represents parsed JWT Token tokenClaims.
-type tokenClaims struct {
-	jwt.RegisteredClaims
-	publicKeys     map[string]publicKey
-	Email          string `json:"email,omitempty"`
-	appJWTAudience string
-}
-
-// Valid validates the tokenClaims.
-func (c tokenClaims) Valid() error {
-	if err := (c.RegisteredClaims).Valid(); err != nil {
-		return err
-	}
-	if !c.VerifyIssuer(issuerClaim, true) {
-		return fmt.Errorf("invalid issuer: %q", c.Issuer)
-	}
-	if !c.VerifyAudience(c.appJWTAudience, true) {
-		return fmt.Errorf("unexpected audience: %q", c.Audience)
-	}
-
-	return nil
 }

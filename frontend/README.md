@@ -4,7 +4,9 @@ Penelope consumes [@company/ui](packages/ui/README.md) through a pnpm workspace.
 
 ## Development
 
-Use Node.js 24 LTS and the pnpm version pinned in package.json. Run commands from the frontend directory.
+Use Node.js 26.15.1 LTS and the pnpm version pinned in package.json. Run commands from the frontend directory.
+
+The build uses TypeScript 7 (`tsc`) for the Vite configurations. Vue's type checker and ESLint still need the TypeScript 6 compiler API, so the workspace uses [Microsoft's side-by-side installation](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/) for those tools.
 
 | Command                          | Purpose                                                            |
 | -------------------------------- | ------------------------------------------------------------------ |

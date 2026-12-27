@@ -65,11 +65,13 @@ Penelope consists of three main components:
 
 # Requirements
 
-To try the [frontend with mock data](frontend/README.md#testing-penelope-with-mock-data), run `cd frontend`, `pnpm install --frozen-lockfile` and `pnpm serve:mock` with Node.js 24 and pnpm. The following requirements apply to the backend.
+To try the [frontend with mock data](frontend/README.md#testing-penelope-with-mock-data), run `cd frontend`, `pnpm install --frozen-lockfile` and `pnpm serve:mock` with Node.js 26.15.1 LTS and pnpm. The following requirements apply to the backend.
 
-* Go >= 1.23
-* PostgreSQL >= 15
+* Go >= 1.27.5
+* PostgreSQL 15 or newer with [general availability in Cloud SQL](https://docs.cloud.google.com/sql/docs/postgres/db-versions). Compose and CI use PostgreSQL 18.6.
 * Google Service Account
+
+If you have existing PostgreSQL 13 data from Compose, preserve the old volume and follow the [PostgreSQL major upgrade procedure](https://www.postgresql.org/support/versioning/) before switching to 18. Changing the image tag alone does not migrate the data.
 
 Because Penelope uses the Google Cloud SDK, you first have to set up your local environment to access GCP. You need
 to create a Google service account to authenticate Penelope.
@@ -202,7 +204,7 @@ free to change the values, but be carefully with the handlers.
 
 ```yaml
 # app.yaml
-runtime: go125
+runtime: go127
 service: default
 handlers:
   - url: /

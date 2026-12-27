@@ -7,10 +7,11 @@ import (
 	"time"
 
 	"github.com/go-pg/pg/v10"
-	"github.com/ottogroup/penelope/pkg/http/mock"
 	"github.com/ottogroup/penelope/pkg/repository"
 	"github.com/ottogroup/penelope/pkg/secret"
 	service2 "github.com/ottogroup/penelope/pkg/service"
+	"github.com/ottogroup/penelope/pkg/service/gcs"
+	"github.com/ottogroup/penelope/pkg/service/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -247,108 +248,100 @@ func TestCleanupExpiredSinkService_WithoutExpiredGcsMirrorRevisions(t *testing.T
 	assert.NotContainsf(t, strings.TrimSpace(stdErr), logMsg, "Run should not write log message %q but it logged\n\t%s", logMsg, stdErr)
 }
 
-// this test is dependent on the grpc client of cloud storage which currently can't be mocked
-func TestCleanupExpiredSinkService_WithExpiredGcsMirrorRevisions(t *testing.T) {
-	t.Skip()
+type mirrorEvents []logging.BucketObjectEvent
 
-	httpMockHandler.Start()
-	defer httpMockHandler.Stop()
+func (events mirrorEvents) Close() {}
 
-	configProvider := &MockImpersonatedTokenConfigProvider{
-		TargetPrincipal: "backup-tooling@local-test-prod.iam.gserviceaccount.com",
-		Error:           nil,
+func (events mirrorEvents) IterateOverBucketObjectEvents(_ context.Context, _ *repository.Backup, _ string, start, _ time.Time, consume func([]logging.BucketObjectEvent, logging.ObjectEvent) error) (time.Time, error) {
+	for _, event := range events {
+		if err := consume([]logging.BucketObjectEvent{event}, event.Type); err != nil {
+			return start, err
+		}
+		start = event.Timestamp
 	}
-
-	httpMockHandler.Register(mock.ImpersonationHTTPMock)
-
-	ctx := context.Background()
-	backupRepository, err := repository.NewBackupRepository(ctx, secret.NewEnvSecretProvider())
-	require.NoErrorf(t, err, "backupRepository should be instantiate")
-
-	sourceTrashcanRepository, err := repository.NewSourceTrashcanRepository(ctx, secret.NewEnvSecretProvider())
-	require.NoError(t, err, "sourceMetadataRepository should be instantiate")
-
-	service, err := newCleanupExpiredSinkService(ctx, configProvider, secret.NewEnvSecretProvider())
-	require.NoErrorf(t, err, "CleanupBackupService should be instantiate")
-
-	backup := cleanupBackupServiceBackup(cleanupServiceBackupID, repository.Prepared)
-	backup.Strategy = repository.Mirror
-	backup.Type = repository.CloudStorage
-	backup.CreatedTimestamp = time.Date(2019, 3, 14, 14, 57, 00, 0, time.Local)
-	backup.CloudStorageOptions = repository.CloudStorageOptions{Bucket: "greg_test_bucket"}
-
-	_, err = backupRepository.AddBackup(ctx, backup)
-	require.NoError(t, err, "should add new backup")
-	defer func() { deleteBackup(cleanupServiceBackupID) }()
-
-	sourceTrashcanRepository.Add(ctx, cleanupServiceBackupID, "test_storage/2/10.txt", time.Now().AddDate(0, -1, 0))
-
-	_, stdErr, err := captureStderr(func() {
-		service.Run(ctx)
-	})
-
-	require.NoError(t, err)
-	// FIXME currently the tests failed because we didn't find any way to mock GRPCConn, thus this tests checks for the failing error message
-	// FIXME: any code which changes this behavior must be aware of this or rollback this bypass
-	//logMsg := "[START] Deleting old CloudStorage revision"
-	logMsg := "Expected OAuth 2 access token, login cookie or other valid authentication credential."
-	assert.Containsf(t, strings.TrimSpace(stdErr), logMsg, "Run should not write log message %q but it logged\n\t%s", logMsg, stdErr)
-
-	//var sources []repository.SourceTrashcan
-	//exists, err := sourceTrashcanRepository.FilterExistingEntries(ctx, sources)
-	//require.NoError(t, err)
-	//assert.Len(t, exists, 0)
+	return start, nil
 }
 
-// this test is dependent on the grpc client of cloud storage which currently can't be mocked
-func TestCleanupExpiredSinkService_WithTrashcanedGcsMirrorRevisions(t *testing.T) {
-	t.Skip()
+type mirrorStorage struct {
+	gcs.CloudStorageClient
+	moves   [][3]string
+	deletes []string
+}
 
-	httpMockHandler.Start()
-	defer httpMockHandler.Stop()
+func (s *mirrorStorage) Close(context.Context) {}
 
-	configProvider := &MockImpersonatedTokenConfigProvider{
-		TargetPrincipal: "backup-tooling@local-test-prod.iam.gserviceaccount.com",
-		Error:           nil,
-	}
+func (s *mirrorStorage) MoveObject(_ context.Context, bucket, from, to string) error {
+	s.moves = append(s.moves, [3]string{bucket, from, to})
+	return nil
+}
 
-	httpMockHandler.Register(mock.ImpersonationHTTPMock)
+func (s *mirrorStorage) DeleteObject(_ context.Context, _ string, object string) error {
+	s.deletes = append(s.deletes, object)
+	return nil
+}
+
+const mirrorObject = "test_storage/2/10.txt"
+
+func newMirrorCleanupTest(t *testing.T, events ...logging.BucketObjectEvent) (*cleanupBackupService, *repository.Backup, *mirrorStorage, repository.SourceTrashcanRepository) {
+	t.Helper()
 	ctx := context.Background()
+	credentials := secret.NewEnvSecretProvider()
+	backups, err := repository.NewBackupRepository(ctx, credentials)
+	require.NoError(t, err)
+	trash, err := repository.NewSourceTrashcanRepository(ctx, credentials)
+	require.NoError(t, err)
+	service, err := newCleanupExpiredSinkService(ctx, nil, credentials)
+	require.NoError(t, err)
 
-	backupRepository, err := repository.NewBackupRepository(ctx, secret.NewEnvSecretProvider())
-	require.NoErrorf(t, err, "backupRepository should be instantiate")
-
-	service, err := newCleanupExpiredSinkService(ctx, configProvider, secret.NewEnvSecretProvider())
-	require.NoErrorf(t, err, "CleanupBackupService should be instantiate")
+	storage := &mirrorStorage{}
+	service.newEventReader = func(context.Context, *repository.Backup) (bucketEventReader, error) {
+		return mirrorEvents(events), nil
+	}
+	service.newMirrorStorage = func(context.Context, string) (gcs.CloudStorageClient, error) {
+		return storage, nil
+	}
 
 	backup := cleanupBackupServiceBackup(cleanupServiceBackupID, repository.Prepared)
 	backup.Strategy = repository.Mirror
 	backup.Type = repository.CloudStorage
-	backup.CreatedTimestamp = time.Date(2019, 3, 14, 14, 57, 00, 0, time.Local)
-	backup.CloudStorageOptions = repository.CloudStorageOptions{Bucket: "greg_test_bucket"}
-
-	_, err = backupRepository.AddBackup(ctx, backup)
-	require.NoError(t, err, "should add new backup")
-	defer func() { deleteBackup(cleanupServiceBackupID) }()
-
-	_, stdErr, err := captureStderr(func() {
-		service.Run(ctx)
-	})
-
+	backup.CloudStorageOptions = repository.CloudStorageOptions{Bucket: "test-source"}
+	backup.CreatedTimestamp = time.Now().AddDate(0, -2, 0)
+	_, err = backups.AddBackup(ctx, backup)
 	require.NoError(t, err)
-	// FIXME currently the tests failed because we didn't find any way to mock GRPCConn, thus this tests checks for the failing error message
-	// FIXME: any code which changes this behavior must be aware of this or rollback this bypass
-	//logMsg :="[START] Deleting old CloudStorage revision"
-	logMsg := "Expected OAuth 2 access token, login cookie or other valid authentication credential."
-	assert.Containsf(t, strings.TrimSpace(stdErr), logMsg, "Run should not write log message %q but it logged\n\t%s", logMsg, stdErr)
+	t.Cleanup(func() {
+		assert.NoError(t, trash.Delete(ctx, backup.ID, mirrorObject))
+		assert.NoError(t, deleteBackup(backup.ID))
+	})
+	return service, backup, storage, trash
+}
 
-	//sourceTrashcanRepository, err := repository.NewSourceTrashcanRepository(ctx)
-	//require.NoError(t, err, "sourceMetadataRepository should be instantiate")
-	//var sources []repository.SourceTrashcan
-	//sources = append(sources, repository.SourceTrashcan{BackupID: cleanupServiceBackupID, Source: "test_storage/2/10.txt"})
-	//exists, err := sourceTrashcanRepository.FilterExistingEntries(ctx, sources)
-	//require.NoError(t, err)
-	//assert.Len(t, exists, 1)
+func TestCleanupExpiredSinkService_WithExpiredGcsMirrorRevisions(t *testing.T) {
+	ctx := context.Background()
+	service, backup, storage, trash := newMirrorCleanupTest(t)
+	expired := time.Now().AddDate(0, 0, -7*maxMirrorRevisionLifetimeInWeeks-1)
+	require.NoError(t, trash.Add(ctx, backup.ID, mirrorObject, expired))
+
+	service.Run(ctx)
+
+	assert.Equal(t, []string{backup.GetTrashcanPath() + "/" + mirrorObject}, storage.deletes)
+	entries, err := trash.FilterExistingEntries(ctx, []repository.SourceTrashcan{{BackupID: backup.ID, Source: mirrorObject}})
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+func TestCleanupExpiredSinkService_WithTrashcanedGcsMirrorRevisions(t *testing.T) {
+	ctx := context.Background()
+	event := logging.BucketObjectEvent{ObjectName: mirrorObject, Timestamp: time.Now().Add(-time.Hour), Type: logging.Delete}
+	service, backup, storage, trash := newMirrorCleanupTest(t, event)
+
+	service.Run(ctx)
+
+	assert.Equal(t, [][3]string{{backup.Sink, mirrorObject, backup.GetTrashcanPath() + "/" + mirrorObject}}, storage.moves)
+	assert.Empty(t, storage.deletes)
+	entries, err := trash.FilterExistingEntries(ctx, []repository.SourceTrashcan{{BackupID: backup.ID, Source: mirrorObject}})
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.WithinDuration(t, event.Timestamp, entries[0].CreatedTimestamp, time.Microsecond)
 }
 
 func cleanupBackupServiceBackup(id string, status repository.BackupStatus) *repository.Backup {

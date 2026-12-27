@@ -1,9 +1,10 @@
 {
   "compilerOptions": {
-    "composite": true,
+    "noEmit": true,
+    "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "allowSyntheticDefaultImports": true
   },
-  "include": ["vite.config.ts"]
+  "include": ["vite.config.ts", "catalog/vite.config.ts", "packages/ui/vite.config.ts"]
 }

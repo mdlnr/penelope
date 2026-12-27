@@ -11,7 +11,7 @@ import (
 	authmodel "github.com/ottogroup/penelope/pkg/http/auth/model"
 	"github.com/ottogroup/penelope/pkg/service/gcs"
 	"go.opentelemetry.io/otel"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v4"
 )
 
 type PrincipalProvider interface {
