@@ -1,4 +1,5 @@
 .idea
+penelope-iap.json
 node_modules
 vite.local-http-headers.json
 /frontend/catalog/dist/

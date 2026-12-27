@@ -4,8 +4,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -17,10 +15,9 @@ import (
 func TestValidateIAPClaims(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
 	validator := jwtTokenValidator{
-		publicKeys:     map[string]publicKey{"test": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})},
+		publicKeys:     map[string]*ecdsa.PublicKey{"test": &key.PublicKey},
+		expires:        time.Now().Add(30 * time.Minute),
 		keyForToken:    tokenHeaderKey,
 		appJWTAudience: "penelope",
 	}

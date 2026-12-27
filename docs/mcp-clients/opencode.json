@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "penelope": {
+        "type": "remote",
+        "url": "https://penelope.example.org/mcp",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:PENELOPE_IAP_ID_TOKEN}"
+        }
+      }
+    }
+  }
+}

@@ -61,7 +61,7 @@ func (p *defaultPrincipalRetriever) RetrieveCurrentPrincipal(ctxIn context.Conte
 
 	parsedToken := jwtToken{Body: &body{}}
 
-	if decodedBody, err := base64.RawStdEncoding.DecodeString(splits[1]); err != nil {
+	if decodedBody, err := base64.RawURLEncoding.DecodeString(splits[1]); err != nil {
 		return nil, err
 	} else if err := json.Unmarshal(decodedBody, parsedToken.Body); err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func validateUser(userEmail string) bool {
 	domains := config.CompanyDomains.MustGet()
 
 	for _, domain := range strings.Split(domains, ",") {
-		if strings.HasSuffix(userEmail, fmt.Sprintf("@%s", strings.TrimSpace(domain))) {
+		if strings.HasSuffix(userEmail, "@"+strings.ToLower(strings.TrimSpace(domain))) {
 			return true
 		}
 	}

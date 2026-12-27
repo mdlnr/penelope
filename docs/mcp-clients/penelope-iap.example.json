@@ -1,0 +1,12 @@
+{
+  "hosted_domain": "example.org",
+  "installed": {
+    "client_id": "<DEDICATED_GOOGLE_DESKTOP_CLIENT_ID>",
+    "client_secret": "<DESKTOP_CLIENT_SECRET_FROM_MANAGED_DISTRIBUTION>"
+  },
+  "launchers": {
+    "copilot": "/usr/local/bin/copilot",
+    "opencode": "/usr/local/bin/opencode",
+    "vscode": "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"
+  }
+}

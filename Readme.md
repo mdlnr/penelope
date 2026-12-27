@@ -53,6 +53,10 @@ datasets and tables as well as from Cloud Storage buckets within Google Cloud St
 GCP services Penelope uses Google service accounts for performing backups and it assumes that it is behind an
 authentication provider like [Google Identity Aware Proxy](https://cloud.google.com/iap).
 
+The optional [remote MCP endpoint](docs/mcp-server-plan.md) lets authorized operators monitor backups
+and preview an isolated recovery. See the [team setup guide](docs/mcp-clients/README.md) for Codex,
+GitHub Copilot and OpenCode.
+
 Penelope consists of three main components:
 
 * A Docker image for a server written in GO providing an API with different methods to create, start, etc. backups
@@ -164,6 +168,9 @@ settings. If you not provide required settings, penelope will not run.
 | `POSTGRES_USER`                                       | required | Set username to connect with PostgreSQL database.                                                                                   |
 | `POSTGRES_PASSWORD`                                   | required | Set password for user to connect with PostgreSQL database.                                                                          |
 | `TOKEN_HEADER_KEY`                                    | required | Set the key for token header.                                                                                                       |
+| `PENELOPE_MCP_ENABLED`                                | optional | Serve the read-only MCP tools on the existing app at `/mcp`. Defaults to `false`. |
+| `PENELOPE_MCP_HOST`                                   | optional | Exact IAP-protected hostname, required when MCP is enabled. |
+| `PENELOPE_MCP_PREVIEWS_ENABLED`                       | optional | Also expose recovery points and previews to authorized viewers and owners. Defaults to `false`. |
 | `PENELOPE_PORT`                                       | optional | Set port for localhost when running Penelope local.                                                                                 |
 | `PENELOPE_TRACING`                                    | optional | Set `true` to export traces to Google Cloud Trace via OpenTelemetry. Default is `false`.                                            |
 | `PENELOPE_TRACING_METRICS_PREFIX`                     | optional | Deprecated – no longer used after migration to OpenTelemetry Cloud Trace exporter. Kept for backwards compatibility.                |

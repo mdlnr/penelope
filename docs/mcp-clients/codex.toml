@@ -1,0 +1,6 @@
+[mcp_servers.penelope]
+url = "https://penelope.example.org/mcp"
+http_headers_helper = "/opt/penelope/bin/penelope-iap headers"
+enabled_tools = ["list_backups", "get_backup", "get_backup_health", "list_recovery_points", "plan_recovery"]
+startup_timeout_sec = 30
+tool_timeout_sec = 30
