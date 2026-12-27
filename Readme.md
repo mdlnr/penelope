@@ -65,6 +65,8 @@ Penelope consists of three main components:
 
 # Requirements
 
+To try the [frontend with mock data](frontend/README.md#testing-penelope-with-mock-data), run `cd frontend`, `pnpm install --frozen-lockfile` and `pnpm serve:mock` with Node.js 24 and pnpm. The following requirements apply to the backend.
+
 * Go >= 1.23
 * PostgreSQL >= 15
 * Google Service Account

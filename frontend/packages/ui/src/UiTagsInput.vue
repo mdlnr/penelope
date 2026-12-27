@@ -14,6 +14,11 @@ import type { FieldProps } from "./types";
 
 defineProps<Omit<FieldProps, "required"> & { disabled?: boolean }>();
 const model = defineModel<string[]>();
+const emit = defineEmits<{ pendingChange: [pending: boolean] }>();
+
+function trackInput(event: Event) {
+  emit("pendingChange", !!(event.target as HTMLInputElement).value);
+}
 </script>
 
 <template>
@@ -21,6 +26,7 @@ const model = defineModel<string[]>();
     :id="id"
     :label="label"
     :hide-label="hideLabel"
+    :help="help"
     :hint="hint"
     :error="error"
     v-slot="{ id: fieldId, describedby }"
@@ -31,16 +37,21 @@ const model = defineModel<string[]>();
       :model-value="model ?? []"
       :disabled="disabled"
       @update:model-value="model = $event"
+      @add-tag="emit('pendingChange', false)"
       add-on-blur
     >
       <TagsInputItem v-for="tag in model" :key="tag" :value="tag" class="ui-tag">
         <TagsInputItemText />
-        <TagsInputItemDelete :aria-label="'Remove ' + tag"><X aria-hidden="true" /></TagsInputItemDelete>
+        <TagsInputItemDelete :aria-labelledby="undefined" :aria-label="`Remove ${tag} from ${label}`">
+          <X aria-hidden="true" />
+        </TagsInputItemDelete>
       </TagsInputItem>
       <TagsInputInput
         :aria-describedby="describedby"
         :aria-invalid="error ? true : undefined"
-        placeholder="Type and press Enter"
+        :placeholder="model?.length ? 'Add more…' : 'Type and press Enter'"
+        @input="trackInput"
+        @blur="emit('pendingChange', false)"
       />
       <TagsInputClear v-if="model?.length" :aria-label="'Clear ' + label">Clear</TagsInputClear>
     </TagsInputRoot>

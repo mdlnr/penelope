@@ -6,17 +6,52 @@ Penelope consumes [@company/ui](packages/ui/README.md) through a pnpm workspace.
 
 Use Node.js 24 LTS and the pnpm version pinned in package.json. Run commands from the frontend directory.
 
-| Command | Purpose |
-| --- | --- |
-| `pnpm install --frozen-lockfile` | Install the app and workspace dependencies |
-| `pnpm catalog` | Open the standalone catalog on the URL printed by Vite |
-| `pnpm serve` | Run Penelope on port 9051 with the API proxy targeting port 8081 |
-| `pnpm test` | Run the component and workflow tests |
-| `pnpm ui:build` | Build the library and generate type declarations |
-| `pnpm catalog:build` | Type-check and build the catalog into catalog/dist |
-| `pnpm build` | Type-check and bundle Penelope |
+| Command                          | Purpose                                                            |
+| -------------------------------- | ------------------------------------------------------------------ |
+| `pnpm install --frozen-lockfile` | Install the app and workspace dependencies                         |
+| `pnpm catalog`                   | Open the standalone catalog on the URL printed by Vite             |
+| `pnpm serve`                     | Run Penelope on port 9051 with the API proxy targeting port 8081   |
+| `pnpm serve:mock`                | Run Penelope with hot reload and in-memory sample data             |
+| `pnpm demo`                      | Build and preview a standalone HTML file with the same sample data |
+| `pnpm test`                      | Run the component and workflow tests                               |
+| `pnpm ui:build`                  | Build the library and generate type declarations                   |
+| `pnpm catalog:build`             | Type-check and build the catalog into catalog/dist                 |
+| `pnpm build`                     | Type-check and bundle Penelope                                     |
 
 The catalog runs independently of the backend. Its sample projects live in memory. Use the theme switcher to review light and dark states, check keyboard focus and test long labels at narrow widths.
+
+## Testing Penelope with mock data
+
+Run `pnpm install --frozen-lockfile` once, then `pnpm serve:mock`. Open the URL printed by Vite. Look for **Mock data** beside the Penelope logo. The app signs in as `demo@example.com` without Go, PostgreSQL, GCP credentials or local proxy headers.
+
+| Start at                                                                  | What to try                                                                                                                         |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| [Sample backups](http://127.0.0.1:9051/)                                  | Pause a backup, edit it and click **Refresh**. Open **orders** to page through jobs and try recovery.                               |
+| [60 backups and a 240-job history](http://127.0.0.1:9051/?scenario=large) | Try sorting, pagination, and page selection. Search for `historical` to see long names, or `imports/staging` to see excluded paths. |
+| [Empty list](http://127.0.0.1:9051/?scenario=empty)                       | Create a Cloud Storage or BigQuery backup. Try **Evaluate** before saving.                                                          |
+| [Failed first request](http://127.0.0.1:9051/?scenario=error)             | Click **Try again** to load the sample backups.                                                                                     |
+| [Cost estimate error](http://127.0.0.1:9051/?scenario=cost-error)         | Open **orders → Costs & checks**. Use **Retry estimate** while the checks remain visible.                                           |
+| [Compliance error](http://127.0.0.1:9051/?scenario=checks-error)          | Open **orders → Costs & checks**. Use **Retry checks** while the storage estimate stays visible.                                    |
+
+Each tab has its own data. **Refresh** keeps changes. Reloading the page resets the scenario. Costs, compliance and recovery results are illustrative. No backup or recovery jobs run. The scenario parameter only works in mock mode.
+
+In **Costs & checks**, **orders** shows a single estimate for 30-day retention and a simulated write-access issue. Click the pass count to jump to the checks and select **Issues only**. **media-archive** has a monthly forecast. Switch between **Table** and **Chart** to compare the values. **inventory** uses native BigQuery snapshots, so only checks are requested. Results stay available when you switch tabs within the dialog. **Refresh** requests fresh results.
+
+To try job history, open **View details** for **orders** and choose **Jobs**. Select **All failures**, then search for `completed_orders`. Clear the filters and expand a successful row to see both job IDs and the exact timestamps. **Get recovery commands** uses the job's creation time. Return to **Jobs** to resume where you left off.
+
+In the large scenario, search **Jobs** for `demo-1-job-224` and choose **Search older jobs** twice. A search checks up to 100 jobs at a time, newest first. The counter shows how many have been checked while older jobs remain. You can search by source, Penelope or Google Cloud job ID, status, or date.
+
+In **orders → Recovery**, choose **Preview latest** or filter successful jobs by local date, table or job ID. Preview `demo-1-job-4` in the default sample to see how one recovery time can include multiple tables. Expand the preview, switch the command platform and try copying or downloading the text. **Back to recovery points** keeps your filters. Try **inventory** for native snapshots and **metrics** for an empty history.
+
+In **media-archive → Recovery**, enter `gs://demo-restore-test/` or choose **Use original bucket**. Penelope checks the [bucket name](https://docs.cloud.google.com/storage/docs/buckets#naming) locally. Confirm that the bucket exists and you have permission to use it before running a [transfer command](https://docs.cloud.google.com/sdk/gcloud/reference/transfer/jobs/create). Penelope only previews commands. The mock app comments out every command.
+
+For a complete test, start with the empty list and choose **Create backup**. Select **BigQuery**, **demo-analytics**, **events**, and **Recurring snapshot**. Set the RPO to 24 hours, the RTO to 60 minutes, and the interval to 12 hours. Select **Standard** and **EU**. Choose **Evaluate** to review costs and checks, then **Create**. You can also create a backup directly.
+
+In **Create backup**, hover over, tab to or tap **Compare strategies**. Try changing between **BigQuery** and **Cloud Storage** to see how each strategy treats tables or files. The question marks beside fields explain settings with examples. Press Escape to close an explanation and keep the draft. To try the archiving guidance, set retention to 7 days and **Archive after** to 30 days.
+
+Open **View details** for **events**, choose **Edit backup**, and change the interval. Press Escape and choose **Keep editing**, then **Save changes**. The details should show the new interval. In the sample list, try **media-archive** for path filters, **inventory** for native table snapshots, and **sales** for a finished one-time backup.
+
+Edit [the fixtures](src/mocks/data.ts) to change projects, backups and jobs. [The mock API](src/mocks/api.ts) handles `/api/` requests in the browser. Run `pnpm test` to exercise the generated client and the app against it. To use the demo offline, open `demo/output/Penelope.html` after building it with `node demo/build.mjs`.
 
 ## Trying the library in another Vue tool
 

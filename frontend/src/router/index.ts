@@ -1,5 +1,5 @@
 import { usePrincipalStore } from "@/stores";
-import { RouteRecordRaw, createRouter, createWebHistory } from "vue-router";
+import { RouteRecordRaw, createMemoryHistory, createRouter, createWebHistory } from "vue-router";
 
 const routes: RouteRecordRaw[] = [
   {
@@ -25,7 +25,8 @@ const routes: RouteRecordRaw[] = [
 ];
 
 const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
+  // Keep the scenario URL intact across login and support the standalone file demo.
+  history: import.meta.env.MODE === "mock" ? createMemoryHistory() : createWebHistory(import.meta.env.BASE_URL),
   routes,
 });
 

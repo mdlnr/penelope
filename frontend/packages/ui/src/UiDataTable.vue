@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="Row extends object">
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight } from "@lucide/vue";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 
 import UiButton from "./UiButton.vue";
 import UiEmptyState from "./UiEmptyState.vue";
@@ -12,13 +12,17 @@ const props = defineProps<{
   rows: readonly Row[];
   columns: readonly TableColumn<Row>[];
   rowKey: (row: Row) => string | number;
+  /** Render the row-details slot immediately below an expanded row. */
+  isExpanded?: (row: Row) => boolean;
   query?: string;
+  /** Reset the page when filters applied by the parent change. */
+  resetKey?: string;
   loading?: boolean;
   pageSize?: number;
   /** Supply total for server-side pagination. The server owns filtering and ordering. */
   total?: number;
 }>();
-const emit = defineEmits<{ pageChange: [request: PageRequest] }>();
+const emit = defineEmits<{ pageChange: [request: PageRequest]; visibleRows: [rows: readonly Row[]] }>();
 
 const page = ref(1);
 const size = ref(props.pageSize ?? 25);
@@ -26,6 +30,8 @@ const sizes = computed(() => [...new Set([10, 25, 50, 100, props.pageSize ?? 25]
 const server = computed(() => props.total !== undefined);
 const sortKey = ref("");
 const ascending = ref(true);
+const region = ref<HTMLElement>();
+let revealAfterLoad = false;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 function value(row: Row, column: TableColumn<Row>) {
@@ -33,16 +39,37 @@ function value(row: Row, column: TableColumn<Row>) {
   return row[column.key as keyof Row];
 }
 
-function changeSort(key: string) {
-  if (sortKey.value !== key) {
-    sortKey.value = key;
-    ascending.value = true;
-  } else if (ascending.value) {
-    ascending.value = false;
-  } else {
-    sortKey.value = "";
-  }
+// Keep the first result in sight when the controls were used far down a long table.
+async function revealStart(focus = false) {
+  await nextTick();
+  if (!region.value || region.value.getBoundingClientRect().top >= 0) return;
+  if (focus) region.value.focus({ preventScroll: true });
+  region.value.scrollIntoView({ block: "start", inline: "nearest" });
+}
+
+function goToPage(next: number) {
+  page.value = next;
+  revealPage();
+}
+
+function revealPage() {
+  // The server may clear the table while fetching. Wait for the new rows before scrolling.
+  if (server.value) revealAfterLoad = true;
+  else revealStart(true);
+}
+
+function setSort(key: string, asc = true) {
+  if (server.value || props.loading) return;
+  sortKey.value = key;
+  ascending.value = asc;
   page.value = 1;
+  revealStart();
+}
+
+function changeSort(key: string) {
+  if (sortKey.value !== key) setSort(key);
+  else if (ascending.value) setSort(key, false);
+  else setSort("");
 }
 
 const matches = computed(() => {
@@ -81,8 +108,22 @@ watch(
   () => props.pageSize,
   (next) => (size.value = next ?? 25),
 );
-watch([size, () => props.query], () => (page.value = 1));
+watch([size, () => props.query, () => props.resetKey], () => (page.value = 1));
 watch(pages, (next) => (page.value = Math.min(page.value, next)));
+watch([page, size, () => props.resetKey], () => {
+  if (region.value) region.value.scrollTop = 0;
+});
+watch(
+  rowsOnPage,
+  (rows) => {
+    emit("visibleRows", rows);
+    if (revealAfterLoad && rows.length) {
+      revealAfterLoad = false;
+      if (server.value) revealStart(true);
+    }
+  },
+  { immediate: true },
+);
 watch(
   [page, size, server],
   () => {
@@ -95,7 +136,7 @@ watch(
 <template>
   <div class="ui-data-table" :aria-busy="loading || undefined">
     <UiProgress v-if="loading" :label="'Loading ' + label" />
-    <div class="ui-table-scroll" role="region" :aria-label="label" tabindex="0">
+    <div ref="region" class="ui-table-scroll" role="region" :aria-label="label" tabindex="0">
       <table class="ui-table" :aria-label="label">
         <thead>
           <tr>
@@ -103,31 +144,46 @@ watch(
               v-for="column in columns"
               :key="column.key"
               scope="col"
+              :data-column="column.key"
               :data-align="column.align"
               :aria-sort="column.key === sortKey ? (ascending ? 'ascending' : 'descending') : undefined"
             >
-              <button
-                v-if="!server && column.sortable !== false"
-                class="ui-sort"
-                type="button"
-                @click="changeSort(column.key)"
+              <slot
+                :name="`header-${column.key}`"
+                :rows="rowsOnPage"
+                :sort-key="sortKey"
+                :ascending="ascending"
+                :set-sort="setSort"
               >
-                <span :class="{ 'ui-sr-only': column.hideLabel }">{{ column.label }}</span>
-                <component
-                  :is="column.key !== sortKey ? ArrowUpDown : ascending ? ArrowUp : ArrowDown"
-                  aria-hidden="true"
-                />
-              </button>
-              <span v-else :class="{ 'ui-sr-only': column.hideLabel }">{{ column.label }}</span>
+                <button
+                  v-if="!server && column.sortable !== false"
+                  class="ui-sort"
+                  type="button"
+                  :disabled="loading"
+                  @click="changeSort(column.key)"
+                >
+                  <span :class="{ 'ui-sr-only': column.hideLabel }">{{ column.label }}</span>
+                  <component
+                    :is="column.key !== sortKey ? ArrowUpDown : ascending ? ArrowUp : ArrowDown"
+                    aria-hidden="true"
+                  />
+                </button>
+                <span v-else :class="{ 'ui-sr-only': column.hideLabel }">{{ column.label }}</span>
+              </slot>
             </th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in rowsOnPage" :key="rowKey(row)">
-            <td v-for="column in columns" :key="column.key" :data-align="column.align">
-              <slot :name="column.key" :row="row" :value="value(row, column)">{{ value(row, column) ?? "—" }}</slot>
-            </td>
-          </tr>
+          <template v-for="row in rowsOnPage" :key="rowKey(row)">
+            <tr :data-expanded="isExpanded?.(row) || undefined">
+              <td v-for="column in columns" :key="column.key" :data-align="column.align" :data-column="column.key">
+                <slot :name="column.key" :row="row" :value="value(row, column)">{{ value(row, column) ?? "—" }}</slot>
+              </td>
+            </tr>
+            <tr v-if="$slots['row-details'] && isExpanded?.(row)" class="ui-row-details">
+              <td :colspan="columns.length"><slot name="row-details" :row="row" /></td>
+            </tr>
+          </template>
         </tbody>
       </table>
     </div>
@@ -138,7 +194,7 @@ watch(
     <div v-if="count" class="ui-pagination">
       <label
         >Rows per page
-        <select v-model.number="size" class="ui-control" :disabled="loading">
+        <select v-model.number="size" class="ui-control" :disabled="loading" @change="revealPage">
           <option v-for="option in sizes" :key="option" :value="option">{{ option }}</option>
         </select>
       </label>
@@ -149,7 +205,7 @@ watch(
           size="icon"
           aria-label="Previous page"
           :disabled="loading || page === 1"
-          @click="page--"
+          @click="goToPage(page - 1)"
         >
           <ChevronLeft aria-hidden="true" />
         </UiButton>
@@ -158,7 +214,7 @@ watch(
           size="icon"
           aria-label="Next page"
           :disabled="loading || page === pages"
-          @click="page++"
+          @click="goToPage(page + 1)"
         >
           <ChevronRight aria-hidden="true" />
         </UiButton>

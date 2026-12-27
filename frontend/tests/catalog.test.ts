@@ -3,16 +3,10 @@ import { expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 
 import Catalog from "../catalog/Catalog.vue";
+import { stubResizeObserver } from "../packages/ui/tests/resizeObserver";
 
 it("switches themes, creates a demo project in a dialog and filters the table", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  stubResizeObserver();
   const root = document.createElement("div");
   document.body.append(root);
   const app = createApp(Catalog);

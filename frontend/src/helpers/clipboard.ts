@@ -1,22 +1,16 @@
 import Notification from "@/models/notification";
 
-const copyToClipboard = (value: string | undefined, addNotification: (_: Notification) => void | null) => {
-  if (!value || value.length === 0) {
+const copyToClipboard = async (value: string | undefined, addNotification: (_: Notification) => void) => {
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch {
+    addNotification(
+      new Notification({ message: "Could not copy. Select the text to copy it manually.", color: "error" }),
+    );
     return;
   }
-
-  navigator.clipboard.writeText(value).then(
-    () => {
-      if (addNotification) {
-        addNotification(new Notification({ message: "Copied to clipboard!", color: "success" }));
-      }
-    },
-    () => {
-      if (addNotification) {
-        addNotification(new Notification({ message: "Failed to copy to clipboard!", color: "error" }));
-      }
-    },
-  );
+  addNotification(new Notification({ message: "Copied to clipboard!", color: "success" }));
 };
 
 export { copyToClipboard };

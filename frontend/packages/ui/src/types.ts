@@ -4,6 +4,7 @@ export interface FieldProps {
   id?: string;
   label: string;
   hideLabel?: boolean;
+  help?: string;
   hint?: string;
   error?: string;
   required?: boolean;

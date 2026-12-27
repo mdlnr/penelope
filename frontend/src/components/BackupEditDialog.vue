@@ -1,87 +1,119 @@
 <script setup lang="ts">
+import BackupDialog from "@/components/BackupDialog.vue";
 import BackupFields from "@/components/BackupFields.vue";
-import { backupDraft, updatePayload } from "@/helpers/backupForm";
-import { isDeleted, sourceName } from "@/helpers/backups";
-import { DefaultService } from "@/models/api";
-import Notification from "@/models/notification";
-import { useNotificationsStore } from "@/stores";
-import { UiButton, UiDialog, UiEmptyState } from "@company/ui";
-import { computed, ref, useId, watch } from "vue";
+import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import { useBackup } from "@/components/useBackup";
+import { backupDraft, filterConflict, updatePayload } from "@/helpers/backupForm";
+import { backupError, isDeleted, sourceName } from "@/helpers/backups";
+import { DefaultService, type UpdateRequest } from "@/models/api";
+import { UiButton } from "@company/ui";
+import { computed, nextTick, ref, useId, watch } from "vue";
 
 const props = defineProps<{ id?: string }>();
 const emit = defineEmits<{ close: []; updated: [] }>();
-const notifications = useNotificationsStore();
+const { backup, loading, loadError, reload } = useBackup(() => props.id);
+const formId = useId();
+const draft = ref(backupDraft());
+const saving = ref(false);
+const saveError = ref("");
+const confirmDiscard = ref(false);
+const pendingFilter = ref(false);
+const original = ref("");
+const payload = computed(() => updatePayload(props.id ?? "", draft.value));
+// The API omits empty lists, empty strings and zero-valued options. Treat reverting
+// a field to its default as an undo without dropping explicit clears from PATCH.
+function comparable(update: UpdateRequest) {
+  return JSON.stringify(update, (_, value) =>
+    value === "" || value === 0 || (Array.isArray(value) && !value.length) ? undefined : value,
+  );
+}
+const changed = computed(() => !!backup.value && (pendingFilter.value || original.value !== comparable(payload.value)));
+const readOnly = computed(() => !backup.value || isDeleted(backup.value));
+const conflict = computed(() => filterConflict(draft.value));
+const canSave = computed(() => changed.value && !conflict.value && !readOnly.value && !saving.value);
 const open = computed({
   get: () => !!props.id,
   set: (value) => {
-    if (!value) emit("close");
+    if (value || saving.value) return;
+    if (changed.value) confirmDiscard.value = true;
+    else emit("close");
   },
 });
-const formId = useId();
-const draft = ref(backupDraft());
-const loading = ref(false);
-const saving = ref(false);
-const failed = ref(false);
 
-watch(
-  () => props.id,
-  (id, _, onCleanup) => {
-    if (!id) return;
-    let current = true;
-    onCleanup(() => (current = false));
-    loading.value = true;
-    failed.value = false;
-    draft.value = backupDraft();
-    DefaultService.getSingleBackup(id)
-      .then((response) => {
-        if (current) draft.value = backupDraft(response);
-      })
-      .catch((error) => {
-        if (!current) return;
-        failed.value = true;
-        notifications.handleError(error);
-      })
-      .finally(() => {
-        if (current) loading.value = false;
-      });
-  },
-  { immediate: true },
-);
+watch(backup, (item) => {
+  draft.value = backupDraft(item);
+  original.value = comparable(payload.value);
+  confirmDiscard.value = false;
+  pendingFilter.value = false;
+  saveError.value = "";
+});
 
-function save() {
-  if (!props.id || failed.value || saving.value || loading.value || isDeleted(draft.value)) return;
+watch(payload, () => (saveError.value = ""));
+
+async function save() {
+  // Some browsers submit without moving focus to the button. Commit the last tag on blur.
+  if (pendingFilter.value && document.activeElement instanceof HTMLInputElement) {
+    document.activeElement.blur();
+    await nextTick();
+  }
+  if (!canSave.value) return;
+  const id = props.id;
   saving.value = true;
-  DefaultService.patchBackups(updatePayload(props.id, draft.value))
-    .then(() => {
-      notifications.addNotification(new Notification({ message: "Backup updated", color: "success" }));
-      emit("close");
-      emit("updated");
-    })
-    .catch(notifications.handleError)
-    .finally(() => (saving.value = false));
+  saveError.value = "";
+  try {
+    await DefaultService.patchBackups(payload.value);
+    if (props.id === id) emit("close");
+    emit("updated");
+  } catch (error) {
+    if (props.id === id) saveError.value = backupError(error, "Please try again.");
+  } finally {
+    saving.value = false;
+  }
 }
 </script>
 
 <template>
-  <UiDialog
+  <BackupDialog
     v-model="open"
-    title="Update backup"
-    :description="sourceName(draft)"
-    size="lg"
-    :loading="loading || saving"
-    :persistent="saving"
+    :backup="backup"
+    mode="edit"
+    :loading="loading"
+    :load-error="loadError"
+    :saving="saving"
+    @retry="reload"
   >
-    <UiEmptyState v-if="failed" title="Unable to load backup" description="Close this window and try again." />
-    <form v-else-if="!loading" :id="formId" @submit.prevent="save">
-      <fieldset :disabled="saving || isDeleted(draft)" class="min-w-0">
-        <BackupFields v-model="draft" editing />
-      </fieldset>
-    </form>
-    <template #footer>
-      <UiButton variant="outline" :disabled="saving" @click="open = false">Cancel</UiButton>
-      <UiButton :form="formId" type="submit" :disabled="loading || failed || isDeleted(draft)" :loading="saving"
-        >Update</UiButton
-      >
+    <template #default>
+      <form :id="formId" @submit.prevent="save">
+        <p v-if="readOnly" role="status" class="mb-4 text-muted-foreground">This backup can no longer be edited.</p>
+        <fieldset :disabled="saving || readOnly" class="min-w-0">
+          <BackupFields
+            v-model="draft"
+            v-model:pending-filter="pendingFilter"
+            :original="backup"
+            :conflict="conflict"
+          />
+        </fieldset>
+      </form>
+      <ConfirmDialog
+        v-model="confirmDiscard"
+        title="Discard changes?"
+        :message="`Your edits to ${sourceName(draft) || id} will be lost.`"
+        cancel-label="Keep editing"
+        confirm-label="Discard changes"
+        @confirm="emit('close')"
+      />
     </template>
-  </UiDialog>
+    <template #footer>
+      <p v-if="saveError" role="alert" class="mr-auto max-h-20 overflow-auto wrap-anywhere text-destructive">
+        Could not save. {{ saveError }}
+      </p>
+      <span v-else-if="changed && !saving" role="status" class="mr-auto text-muted-foreground">Unsaved changes</span>
+      <div class="flex gap-2">
+        <UiButton variant="outline" :disabled="saving" @click="open = false">Cancel</UiButton>
+        <UiButton :form="formId" type="submit" :disabled="!canSave" :loading="saving">
+          {{ saving ? "Saving…" : saveError ? "Retry save" : "Save changes" }}
+        </UiButton>
+      </div>
+    </template>
+  </BackupDialog>
 </template>

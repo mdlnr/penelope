@@ -43,8 +43,14 @@ function guardDismiss(event: Event) {
         @interact-outside="guardDismiss"
       >
         <header class="ui-dialog-header">
-          <div>
-            <DialogTitle>{{ title }}</DialogTitle>
+          <slot name="icon" />
+          <div class="ui-dialog-heading">
+            <div class="ui-dialog-title">
+              <DialogTitle
+                ><slot name="title">{{ title }}</slot></DialogTitle
+              >
+              <slot name="title-extra" />
+            </div>
             <DialogDescription v-if="description">{{ description }}</DialogDescription>
           </div>
           <DialogClose v-if="!persistent" as-child>
@@ -52,7 +58,7 @@ function guardDismiss(event: Event) {
           </DialogClose>
         </header>
         <UiProgress v-if="loading" />
-        <div class="ui-dialog-body" :aria-busy="loading || undefined"><slot /></div>
+        <div v-if="$slots.default" class="ui-dialog-body" :aria-busy="loading || undefined"><slot /></div>
         <footer v-if="$slots.footer" class="ui-dialog-footer"><slot name="footer" /></footer>
       </DialogContent>
     </DialogPortal>

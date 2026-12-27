@@ -4,8 +4,6 @@ import { BackupStrategy, BackupType, DefaultService } from "@/models/api";
 import { expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 
-vi.mock("@/stores", () => ({ useNotificationsStore: () => ({ addNotification: vi.fn(), handleError: vi.fn() }) }));
-
 it("updates the selected backup without changing its strategy or native snapshot settings", async () => {
   vi.spyOn(DefaultService, "getSingleBackup").mockResolvedValue({
     id: "demo",
@@ -27,13 +25,18 @@ it("updates the selected backup without changing its strategy or native snapshot
     const field = (label: string) =>
       Array.from(document.querySelectorAll("label")).find((el) => el.textContent?.trim().startsWith(label))!
         .control as HTMLInputElement;
-    expect(field("Use native").disabled).toBe(true);
-    expect(field("Strategy").readOnly).toBe(true);
+    const header = document.querySelector('[role="dialog"] header')!;
+    expect(header.textContent).toContain("Edit sales");
+    expect(header.textContent).toContain("Native table snapshots");
+    expect(document.querySelector("form")!.textContent).not.toMatch(/Strategy|Use native|Archive after/);
+    const submit = document.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submit.disabled).toBe(true);
     const description = field("Description");
     description.value = "Updated";
     description.dispatchEvent(new Event("input"));
     await nextTick();
-    document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    expect(submit.disabled).toBe(false);
+    submit.click();
     await vi.waitFor(() => expect(updated).toHaveBeenCalledOnce());
     expect(patch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -43,6 +46,8 @@ it("updates the selected backup without changing its strategy or native snapshot
         snapshot_ttl: 7,
       }),
     );
+    expect(patch.mock.calls[0][0]).not.toHaveProperty("strategy");
+    expect(patch.mock.calls[0][0]).not.toHaveProperty("bigquery_options");
   } finally {
     app.unmount();
     root.remove();

@@ -35,7 +35,14 @@ if (import.meta.env.VITE_ENV === "local" && import.meta.env.VITE_LOG_LEVEL === "
   };
 }
 
-export function registerPlugins(app: App) {
+export async function registerPlugins(app: App) {
+  // Install the mock before the router starts the normal sign-in flow.
+  if (import.meta.env.MODE === "mock") {
+    const { createMockFetch } = await import("@/mocks/api");
+    const scenario = new URLSearchParams(location.search).get("scenario");
+    window.fetch = createMockFetch({ scenario, delay: 90 });
+  }
+
   registerConstants(app);
   app.use(createPinia()).use(router);
 }

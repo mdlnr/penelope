@@ -5,5 +5,4 @@ import { createApp } from "vue";
 import "./app.css";
 
 const app = createApp(App);
-registerPlugins(app);
-app.mount("#app");
+registerPlugins(app).then(() => app.mount("#app"));

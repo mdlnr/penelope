@@ -136,7 +136,12 @@ function create() {
               <code>UiInput</code></template
             >
             <div class="stack">
-              <UiInput label="Display name" placeholder="Alex Morgan" hint="Visible to your team" />
+              <UiInput
+                label="Display name"
+                placeholder="Alex Morgan"
+                hint="Visible to your team"
+                help="Use the name your teammates will recognize in the project list."
+              />
               <UiInput
                 label="Work email"
                 type="email"

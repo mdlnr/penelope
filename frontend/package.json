@@ -5,7 +5,8 @@
   "scripts": {
     "build": "vue-tsc --noEmit && vite build",
     "serve": "vite --port 9051 --host",
-    "demo": "node demo/build.mjs && vite preview --outDir demo/output --host 127.0.0.1 --port 9051 --open /Penelope.html",
+    "serve:mock": "vite --mode mock --host 127.0.0.1",
+    "demo": "node demo/build.mjs && vite preview --mode mock --outDir demo/output --host 127.0.0.1 --port 9051 --open /Penelope.html",
     "lint": "eslint . --fix --ignore-pattern .gitignore",
     "lint:tsc": "vue-tsc",
     "build:prod": "vite build --mode production",

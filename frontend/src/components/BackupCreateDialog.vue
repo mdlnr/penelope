@@ -1,182 +1,250 @@
 <script setup lang="ts">
+import BackupDestinationFields from "@/components/BackupDestinationFields.vue";
+import BackupDialog from "@/components/BackupDialog.vue";
+import BackupEvaluation from "@/components/BackupEvaluation.vue";
 import BackupFields from "@/components/BackupFields.vue";
-import ComplianceCheck from "@/components/ComplianceCheck.vue";
-import PricePrediction from "@/components/PricePrediction.vue";
-import { backupDraft, createPayload } from "@/helpers/backupForm";
+import BackupSourceFields from "@/components/BackupSourceFields.vue";
+import BackupSummary from "@/components/BackupSummary.vue";
+import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import { useBackupOptions } from "@/components/useBackupOptions";
+import {
+  backupDraft,
+  createPayload,
+  filterConflict,
+  filterSummary,
+  strategyLabels,
+  usesNativeSnapshots,
+} from "@/helpers/backupForm";
+import { backupError, formatDays, sourceName } from "@/helpers/backups";
 import { capitalize } from "@/helpers/filters";
-import { BackupType, type CreateRequest, DefaultService, type SourceProject } from "@/models/api";
+import { type CreateRequest, DefaultService } from "@/models/api";
 import Notification from "@/models/notification";
-import { useNotificationsStore, usePrincipalStore } from "@/stores";
-import { type Choice, UiButton, UiDialog, UiEmptyState, UiInput, UiSelect } from "@company/ui";
-import { computed, ref, useId, watch } from "vue";
+import { useNotificationsStore } from "@/stores";
+import { UiButton, UiEmptyState } from "@company/ui";
+import { ArrowLeft, ChartNoAxesCombined, Plus } from "@lucide/vue";
+import { computed, nextTick, ref, useId, watch } from "vue";
 
 const open = defineModel<boolean>({ required: true });
 const emit = defineEmits<{ created: [] }>();
-const principal = usePrincipalStore();
 const notifications = useNotificationsStore();
 const formId = useId();
+const form = ref<HTMLFormElement>();
+const results = ref<HTMLElement>();
 const draft = ref(backupDraft());
 const preview = ref<CreateRequest>();
-const projects = computed(() => principal.principal.getProjects().sort());
-const projectInfo = ref<SourceProject>();
-const regions = ref<string[]>([]);
-const storageClasses = ref<Choice[]>([]);
-const sourceNames = ref<string[]>([]);
-const loading = ref(false);
-const loadingNames = ref(false);
+const pendingFilter = ref(false);
+const confirmDiscard = ref(false);
 const saving = ref(false);
-const failed = ref(false);
-const backupTypes: Choice[] = [
-  { label: "Cloud Storage", value: BackupType.CLOUD_STORAGE },
-  { label: "BigQuery", value: BackupType.BIG_QUERY },
-];
-
-watch(
-  open,
-  (visible, _, onCleanup) => {
-    if (!visible) return;
-    let current = true;
-    onCleanup(() => (current = false));
-    draft.value = backupDraft();
-    loading.value = true;
-    failed.value = false;
-    Promise.all([DefaultService.getConfigRegions(), DefaultService.getConfigStorageClasses()])
-      .then(([locations, classes]) => {
-        if (!current) return;
-        regions.value = locations.regions?.sort() ?? [];
-        storageClasses.value =
-          classes.storage_classes?.sort().map((value) => ({ label: capitalize(value.toLowerCase()), value })) ?? [];
-      })
-      .catch((error) => {
-        if (!current) return;
-        failed.value = true;
-        notifications.handleError(error);
-      })
-      .finally(() => {
-        if (current) loading.value = false;
-      });
-  },
-  { immediate: true },
-);
-
-watch(
-  () => draft.value.project,
-  (project, _, onCleanup) => {
-    projectInfo.value = undefined;
-    if (!project) return;
-    let current = true;
-    onCleanup(() => (current = false));
-    DefaultService.getSourceProject(project)
-      .then(({ source_project }) => {
-        if (current) projectInfo.value = source_project;
-      })
-      .catch((error) => {
-        if (current) notifications.handleError(error);
-      });
-  },
-);
-
-watch([() => draft.value.project, () => draft.value.type], ([project, type], _, onCleanup) => {
-  sourceNames.value = [];
-  draft.value.gcs_options.bucket = undefined;
-  draft.value.bigquery_options.dataset = undefined;
-  loadingNames.value = false;
-  if (!project || !type) return;
-  let current = true;
-  onCleanup(() => (current = false));
-  loadingNames.value = true;
-  const names =
-    type === BackupType.CLOUD_STORAGE
-      ? DefaultService.getBuckets(project).then((response) => response.buckets)
-      : DefaultService.getDatasets(project).then((response) => response.datasets);
-  names
-    .then((items) => {
-      if (current) sourceNames.value = items ?? [];
-    })
-    .catch((error) => {
-      if (current) notifications.handleError(error);
-    })
-    .finally(() => {
-      if (current) loadingNames.value = false;
-    });
+const saveError = ref("");
+const native = computed(() => usesNativeSnapshots(draft.value));
+const conflict = computed(() => filterConflict(draft.value));
+const changed = computed(() => {
+  const d = draft.value;
+  return !!(
+    pendingFilter.value ||
+    d.project ||
+    d.type ||
+    d.description ||
+    d.strategy ||
+    d.recovery_point_objective != null ||
+    d.recovery_time_objective != null ||
+    d.target.storage_class ||
+    d.target.region ||
+    d.target.dual_region ||
+    d.target.archive_ttm != null
+  );
 });
 
-watch(draft, () => (preview.value = undefined), { deep: true });
+watch(open, () => {
+  draft.value = backupDraft();
+  preview.value = undefined;
+  pendingFilter.value = false;
+  confirmDiscard.value = false;
+  saveError.value = "";
+});
+const options = useBackupOptions(open, draft);
+// Ordinary missing fields are handled by the browser's required-field validation.
+const blocked = computed(() => saving.value || !!conflict.value || options.unavailable);
+const storageSummary = computed(() => {
+  const { dual_region, archive_ttm } = draft.value.target;
+  if (archive_ttm && (archive_ttm < 0 || !Number.isInteger(archive_ttm))) return "Check the archive delay.";
+  return [dual_region, archive_ttm ? `Archive after ${formatDays(archive_ttm)}` : undefined]
+    .filter(Boolean)
+    .join(" · ");
+});
+const destination = computed(() => {
+  if (native.value) return "Native BigQuery table snapshots";
+  const { storage_class, region } = draft.value.target;
+  return [storage_class && capitalize(storage_class.toLowerCase()), region, storageSummary.value]
+    .filter(Boolean)
+    .join(" · ");
+});
 
-function submit(event: SubmitEvent) {
-  if (loading.value || loadingNames.value || saving.value || failed.value) return;
+watch(
+  () => sourceName(draft.value),
+  (_, previous) => {
+    if (!previous) return;
+    // A filter belongs to its original bucket or dataset.
+    draft.value.gcs_options.include_prefixes = undefined;
+    draft.value.gcs_options.exclude_prefixes = undefined;
+    draft.value.bigquery_options.table = undefined;
+    draft.value.bigquery_options.excluded_tables = undefined;
+    pendingFilter.value = false;
+  },
+);
+watch(
+  draft,
+  () => {
+    preview.value = undefined;
+    saveError.value = "";
+  },
+  { deep: true },
+);
+
+function dismiss() {
+  if (saving.value) return;
+  if (changed.value) confirmDiscard.value = true;
+  else open.value = false;
+}
+
+function showInvalidField(event: Event) {
+  const section = event.target instanceof Element && event.target.closest("details");
+  if (section) section.open = true;
+}
+
+async function backToSettings() {
+  preview.value = undefined;
+  await nextTick();
+  form.value?.querySelector<HTMLInputElement>("input:checked")?.focus();
+}
+
+async function submit(event: SubmitEvent) {
+  if (pendingFilter.value && document.activeElement instanceof HTMLInputElement) {
+    document.activeElement.blur();
+    await nextTick();
+  }
+  if (blocked.value || !sourceName(draft.value)) return;
   const payload = createPayload(draft.value);
-  if (event.submitter?.getAttribute("value") === "evaluate") {
+  saveError.value = "";
+  // Pressing Enter in a field can evaluate, but creation needs the explicit Create action.
+  if (event.submitter?.getAttribute("value") !== "create") {
     preview.value = payload;
+    await nextTick();
+    results.value?.focus();
     return;
   }
   saving.value = true;
-  DefaultService.postBackups(payload)
-    .then(() => {
-      notifications.addNotification(new Notification({ message: "Backup created", color: "success" }));
-      open.value = false;
-      emit("created");
-    })
-    .catch(notifications.handleError)
-    .finally(() => (saving.value = false));
+  try {
+    await DefaultService.postBackups(payload);
+    notifications.addNotification(new Notification({ message: "Backup created", color: "success" }));
+    open.value = false;
+    emit("created");
+  } catch (reason) {
+    saveError.value = backupError(reason, "Please try again.");
+  } finally {
+    saving.value = false;
+  }
 }
 </script>
 
 <template>
-  <UiDialog v-model="open" title="Create backup" size="lg" :loading="loading || saving" :persistent="saving">
-    <UiEmptyState v-if="failed" title="Unable to load backup settings" description="Close this window and try again." />
-    <form v-else-if="!loading" :id="formId" @submit.prevent="submit">
-      <fieldset :disabled="saving" class="min-w-0">
-        <BackupFields v-model="draft" :regions="regions" :storage-classes="storageClasses">
-          <template #source>
-            <UiSelect label="Project" required :options="projects" v-model="draft.project" />
-            <template v-if="projectInfo">
-              <UiInput label="Data owner" readonly :model-value="projectInfo.data_owner" />
-              <UiInput label="Availability class" readonly :model-value="projectInfo.availability_class" />
+  <BackupDialog
+    :model-value="open"
+    :backup="draft"
+    :mode="preview ? 'review' : 'create'"
+    :saving="saving"
+    @update:model-value="!$event && dismiss()"
+  >
+    <UiEmptyState
+      v-if="!options.projects.length"
+      title="No projects available"
+      description="You need access to a project to create a backup."
+    />
+    <template v-else>
+      <form ref="form" :id="formId" v-show="!preview" @invalid.capture="showInvalidField" @submit.prevent="submit">
+        <fieldset :disabled="saving" class="min-w-0">
+          <BackupFields v-model="draft" v-model:pending-filter="pendingFilter" :conflict="conflict">
+            <template #source>
+              <BackupSourceFields v-model="draft" :options="options" />
             </template>
-            <UiSelect label="Backup type" required :options="backupTypes" v-model="draft.type" />
-            <UiSelect
-              v-if="draft.type === BackupType.CLOUD_STORAGE"
-              label="Bucket name"
-              required
-              :options="sourceNames"
-              :loading="loadingNames"
-              v-model="draft.gcs_options.bucket"
-            />
-            <UiSelect
-              v-else-if="draft.type === BackupType.BIG_QUERY"
-              label="Dataset"
-              required
-              :options="sourceNames"
-              :loading="loadingNames"
-              v-model="draft.bigquery_options.dataset"
-            />
-          </template>
-        </BackupFields>
-      </fieldset>
-    </form>
-    <div v-if="preview" class="grid md:grid-cols-2 gap-6 mt-6 border-t border-border pt-5">
-      <PricePrediction :backup="preview" />
-      <ComplianceCheck :backup="preview" />
-    </div>
+            <template #destination>
+              <BackupDestinationFields v-model="draft" :options="options" :summary="storageSummary" />
+            </template>
+          </BackupFields>
+        </fieldset>
+      </form>
+      <section v-if="preview" ref="results" tabindex="-1" aria-label="Backup evaluation" class="evaluation grid gap-4">
+        <BackupSummary :backup="preview" />
+        <dl class="review-settings flex flex-wrap gap-y-1 gap-x-6 text-muted-foreground wrap-anywhere">
+          <div v-if="draft.strategy">
+            <dt>Strategy</dt>
+            <dd>{{ strategyLabels[draft.strategy] }}</dd>
+          </div>
+          <div>
+            <dt>Scope</dt>
+            <dd>{{ filterSummary(draft) }}</dd>
+          </div>
+          <div>
+            <dt>Destination</dt>
+            <dd>{{ destination }}</dd>
+          </div>
+        </dl>
+        <BackupEvaluation :backup="preview" review />
+      </section>
+      <ConfirmDialog
+        v-model="confirmDiscard"
+        title="Discard settings?"
+        message="You’ll lose the settings for this new backup."
+        cancel-label="Keep editing"
+        confirm-label="Discard changes"
+        @confirm="open = false"
+      />
+    </template>
     <template #footer>
-      <UiButton variant="ghost" :disabled="saving" @click="open = false">Cancel</UiButton>
+      <p v-if="saveError" role="alert" class="w-full max-h-20 overflow-auto wrap-anywhere text-destructive">
+        Could not create backup. {{ saveError }}
+      </p>
+      <UiButton v-if="preview" variant="outline" class="mr-auto" :disabled="saving" @click="backToSettings">
+        <ArrowLeft aria-hidden="true" /> Back to settings
+      </UiButton>
+      <UiButton v-else variant="ghost" class="mr-auto" :disabled="saving" @click="dismiss">Cancel</UiButton>
       <UiButton
+        v-if="!preview && options.projects.length"
         :form="formId"
         type="submit"
         value="evaluate"
         variant="outline"
-        :disabled="loading || loadingNames || saving || failed"
-        >Evaluate</UiButton
+        :disabled="blocked"
       >
+        <ChartNoAxesCombined class="max-sm:hidden" aria-hidden="true" /> Evaluate
+      </UiButton>
       <UiButton
+        v-if="options.projects.length"
         :form="formId"
         type="submit"
         value="create"
-        :disabled="loading || loadingNames || failed"
+        :disabled="blocked"
         :loading="saving"
-        >Create</UiButton
       >
+        <Plus v-if="!saving && !saveError" class="max-sm:hidden" aria-hidden="true" />
+        {{ saving ? "Creating…" : saveError ? "Retry" : "Create" }}
+      </UiButton>
     </template>
-  </UiDialog>
+  </BackupDialog>
 </template>
+
+<style scoped>
+.review-settings > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-1) var(--ui-space-2);
+}
+.review-settings dt {
+  font-weight: 600;
+  color: var(--ui-ink);
+}
+.evaluation:focus {
+  outline: none;
+}
+</style>
