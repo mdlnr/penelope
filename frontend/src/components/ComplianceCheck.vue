@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ComplianceSummary } from "@/helpers/evaluation";
+import { t } from "@/i18n";
 import { UiBadge } from "@company/ui";
 import { ChevronDown } from "@lucide/vue";
 import { computed } from "vue";
@@ -8,29 +9,28 @@ const props = defineProps<{ summary: ComplianceSummary; issuesOnly: boolean }>()
 const visible = computed(() =>
   props.issuesOnly ? props.summary.rows.slice(0, props.summary.issues) : props.summary.rows,
 );
-const tones = { Passed: "success", Failed: "danger", Unknown: "warning" } as const;
+const tones = { passed: "success", failed: "danger", unknown: "warning" } as const;
 </script>
 
 <template>
   <ul class="checks">
     <li v-for="check in visible" :key="check.index">
-      <details v-if="check.details || check.field" :open="check.status !== 'Passed'">
+      <details v-if="check.details || check.field" :open="check.status !== 'passed'">
         <summary>
           <ChevronDown :size="16" aria-hidden="true" />
           <span>{{ check.title }}</span>
-          <UiBadge :tone="tones[check.status]">{{ check.status }}</UiBadge>
+          <UiBadge :tone="tones[check.status]">{{ t(`checks.${check.status}`) }}</UiBadge>
         </summary>
         <div class="explanation">
           <p v-if="check.details">{{ check.details }}</p>
           <p v-if="check.field">
-            Applies to <strong>{{ check.field }}</strong
-            >.
+            {{ t("checks.applies", { field: check.field }) }}
           </p>
         </div>
       </details>
       <div v-else class="simple">
         <span>{{ check.title }}</span>
-        <UiBadge :tone="tones[check.status]">{{ check.status }}</UiBadge>
+        <UiBadge :tone="tones[check.status]">{{ t(`checks.${check.status}`) }}</UiBadge>
       </div>
     </li>
   </ul>

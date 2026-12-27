@@ -2,6 +2,7 @@
 import { backupSchedule, formatDays } from "@/helpers/backups";
 import { type StorageEstimate, formatCost } from "@/helpers/evaluation";
 import { capitalize } from "@/helpers/filters";
+import { locale, t } from "@/i18n";
 import { type Backup, BackupType } from "@/models/api";
 import { chartStyle } from "@company/ui";
 import { ChevronDown, Info } from "@lucide/vue";
@@ -18,17 +19,14 @@ const destination = computed(() => {
   return [storage_class && capitalize(storage_class.toLowerCase()), region, dual_region].filter(Boolean).join(" · ");
 });
 const scope = computed(() => {
-  if (props.backup.type === BackupType.CLOUD_STORAGE)
-    return "The estimate uses the size of the whole bucket. Path filters do not affect it.";
+  if (props.backup.type === BackupType.CLOUD_STORAGE) return t("cost.wholeBucket");
   const included = props.backup.bigquery_options?.table?.length;
-  return included
-    ? "The estimate uses the current size of the selected tables."
-    : "The estimate uses the size of the whole dataset, including any excluded tables.";
+  return included ? t("cost.selectedTables") : t("cost.wholeDataset");
 });
 const options = computed(() => {
   const style = chartStyle("purple");
   const { currency, points } = props.estimate;
-  const tick = new Intl.NumberFormat("en-US", {
+  const tick = new Intl.NumberFormat(locale.value, {
     style: "currency",
     currency,
     notation: "compact",
@@ -45,11 +43,11 @@ const options = computed(() => {
     grid: { left: 3, right: 12, bottom: 30, top: 14, containLabel: true },
     xAxis: {
       type: "category",
-      name: "Month",
+      name: t("cost.month"),
       nameLocation: "middle",
       nameGap: 25,
       data: points.map((point) => point.label),
-      axisLabel: { formatter: (label: string) => label.replace("Month ", ""), showMaxLabel: true },
+      axisLabel: { formatter: (_: string, index: number) => String(points[index].period), showMaxLabel: true },
       axisLine: { lineStyle: { color: style.color[2] } },
       axisTick: { show: false },
       nameTextStyle: { color: style.textStyle.color },
@@ -62,7 +60,7 @@ const options = computed(() => {
     },
     series: [
       {
-        name: "Storage",
+        name: t("details.storage"),
         type: "line",
         symbol: "circle",
         symbolSize: 6,
@@ -78,7 +76,7 @@ const options = computed(() => {
 <template>
   <div v-if="months" class="forecast">
     <VChart v-if="estimate.canChart && !showTable" aria-hidden="true" :option="options" autoresize class="chart" />
-    <table v-else aria-label="Monthly storage estimates">
+    <table v-else :aria-label="t('cost.monthlyStorage')">
       <tbody :style="{ '--rows': Math.ceil(estimate.points.length / 2) }">
         <tr v-for="(point, index) in estimate.points" :key="index">
           <th scope="row">{{ point.label }}</th>
@@ -89,38 +87,38 @@ const options = computed(() => {
   </div>
   <dl class="facts">
     <div v-if="estimate.size" class="volume">
-      <dt>Source size</dt>
+      <dt>{{ t("cost.size") }}</dt>
       <dd>{{ estimate.size }}</dd>
     </div>
     <template v-if="!months && !review">
       <div>
-        <dt>Retention</dt>
-        <dd>{{ retention ? formatDays(retention) : "Indefinite" }}</dd>
+        <dt>{{ t("common.retention") }}</dt>
+        <dd>{{ retention ? formatDays(retention) : t("common.indefinite") }}</dd>
       </div>
       <div>
-        <dt>Schedule</dt>
+        <dt>{{ t("common.schedule") }}</dt>
         <dd>{{ backupSchedule(backup) }}</dd>
       </div>
       <div v-if="destination">
-        <dt>Storage</dt>
+        <dt>{{ t("details.storage") }}</dt>
         <dd>{{ destination }}</dd>
       </div>
     </template>
     <div v-if="estimate.transfer">
-      <dt>Transfer per full backup</dt>
+      <dt>{{ t("cost.transfer") }}</dt>
       <dd>{{ estimate.transfer }}</dd>
     </div>
   </dl>
   <p v-if="estimate.points.some((point) => !point.currency)" class="currency-note">
-    Some estimates have no currency code.
+    {{ t("cost.missingCurrency") }}
   </p>
   <details class="basis" :open="review && !months">
     <summary>
-      <Info :size="16" aria-hidden="true" />How costs are estimated<ChevronDown :size="15" aria-hidden="true" />
+      <Info :size="16" aria-hidden="true" />{{ t("cost.how") }}<ChevronDown :size="15" aria-hidden="true" />
     </summary>
-    <p>{{ scope }} Additional writes can increase costs.</p>
+    <p>{{ scope }} {{ t("cost.writes") }}</p>
     <p v-if="estimate.transfer">
-      The transfer range uses €0.02 to €0.05 per GiB. It is separate from the storage estimate.
+      {{ t("cost.range", { low: formatCost(0.02, "EUR"), high: formatCost(0.05, "EUR") }) }}
     </p>
   </details>
 </template>

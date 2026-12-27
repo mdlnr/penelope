@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { copyToClipboard } from "@/helpers/clipboard";
+import { t } from "@/i18n";
 import { Check, Copy, TriangleAlert } from "@lucide/vue";
 import { onBeforeUnmount, ref } from "vue";
 
@@ -12,7 +13,7 @@ onBeforeUnmount(() => clearTimeout(timeout));
 function copy() {
   copyToClipboard(props.value, (result) => {
     failed.value = result.color === "error";
-    notice.value = failed.value ? "Copy manually" : "Copied";
+    notice.value = failed.value ? t("copy.manually") : t("copy.done");
     clearTimeout(timeout);
     timeout = setTimeout(() => (notice.value = ""), 2500);
   });
@@ -22,7 +23,12 @@ function copy() {
 <template>
   <div class="identifier" :class="{ compact, failed }">
     <code :title="label + ' · ' + value">{{ value }}</code>
-    <button type="button" :title="'Copy ' + label" :aria-label="'Copy ' + label + ' ' + value" @click="copy">
+    <button
+      type="button"
+      :title="t('copy.label', { label })"
+      :aria-label="t('copy.withValue', { label, value })"
+      @click="copy"
+    >
       <Copy v-if="!notice" :size="14" aria-hidden="true" />
       <TriangleAlert v-else-if="failed" :size="14" aria-hidden="true" />
       <Check v-else :size="14" aria-hidden="true" />

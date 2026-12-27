@@ -80,7 +80,7 @@ it("puts failures and missing verdicts first, preserving order within each group
   ]);
   expect(checks).toMatchObject({ passed: 2, failed: 2, issues: 3 });
   expect(checks.rows.map(({ title }) => title)).toEqual(["Location", "Writer", "Check 2", "Encryption", "Project"]);
-  expect(checks.rows[0]).toMatchObject({ status: "Failed", field: "the storage region", details: "Same region" });
+  expect(checks.rows[0]).toMatchObject({ status: "failed", field: "the storage region", details: "Same region" });
   expect(checks.rows[1].field).toBe("policy.writer");
-  expect(checks.rows[2].status).toBe("Unknown");
+  expect(checks.rows[2].status).toBe("unknown");
 });

@@ -15,8 +15,9 @@ import {
   strategyLabels,
   usesNativeSnapshots,
 } from "@/helpers/backupForm";
-import { backupError, formatDays, sourceName } from "@/helpers/backups";
+import { backupError, sourceName } from "@/helpers/backups";
 import { capitalize } from "@/helpers/filters";
+import { t } from "@/i18n";
 import { type CreateRequest, DefaultService } from "@/models/api";
 import Notification from "@/models/notification";
 import { useNotificationsStore } from "@/stores";
@@ -67,13 +68,11 @@ const options = useBackupOptions(open, draft);
 const blocked = computed(() => saving.value || !!conflict.value || options.unavailable);
 const storageSummary = computed(() => {
   const { dual_region, archive_ttm } = draft.value.target;
-  if (archive_ttm && (archive_ttm < 0 || !Number.isInteger(archive_ttm))) return "Check the archive delay.";
-  return [dual_region, archive_ttm ? `Archive after ${formatDays(archive_ttm)}` : undefined]
-    .filter(Boolean)
-    .join(" · ");
+  if (archive_ttm && (archive_ttm < 0 || !Number.isInteger(archive_ttm))) return t("form.checkArchive");
+  return [dual_region, archive_ttm ? t("form.archiveAfter", archive_ttm) : undefined].filter(Boolean).join(" · ");
 });
 const destination = computed(() => {
-  if (native.value) return "Native BigQuery table snapshots";
+  if (native.value) return t("details.native");
   const { storage_class, region } = draft.value.target;
   return [storage_class && capitalize(storage_class.toLowerCase()), region, storageSummary.value]
     .filter(Boolean)
@@ -136,11 +135,11 @@ async function submit(event: SubmitEvent) {
   saving.value = true;
   try {
     await DefaultService.postBackups(payload);
-    notifications.addNotification(new Notification({ message: "Backup created", color: "success" }));
+    notifications.addNotification(new Notification({ message: t("dialog.created"), color: "success" }));
     open.value = false;
     emit("created");
   } catch (reason) {
-    saveError.value = backupError(reason, "Please try again.");
+    saveError.value = backupError(reason, t("common.pleaseRetry"));
   } finally {
     saving.value = false;
   }
@@ -157,8 +156,8 @@ async function submit(event: SubmitEvent) {
   >
     <UiEmptyState
       v-if="!options.projects.length"
-      title="No projects available"
-      description="You need access to a project to create a backup."
+      :title="t('dialog.noProjects')"
+      :description="t('dialog.needAccess')"
     />
     <template v-else>
       <form ref="form" :id="formId" v-show="!preview" @invalid.capture="showInvalidField" @submit.prevent="submit">
@@ -173,19 +172,25 @@ async function submit(event: SubmitEvent) {
           </BackupFields>
         </fieldset>
       </form>
-      <section v-if="preview" ref="results" tabindex="-1" aria-label="Backup evaluation" class="evaluation grid gap-4">
+      <section
+        v-if="preview"
+        ref="results"
+        tabindex="-1"
+        :aria-label="t('dialog.evaluation')"
+        class="evaluation grid gap-4"
+      >
         <BackupSummary :backup="preview" />
         <dl class="review-settings flex flex-wrap gap-y-1 gap-x-6 text-muted-foreground wrap-anywhere">
           <div v-if="draft.strategy">
-            <dt>Strategy</dt>
+            <dt>{{ t("common.strategy") }}</dt>
             <dd>{{ strategyLabels[draft.strategy] }}</dd>
           </div>
           <div>
-            <dt>Scope</dt>
+            <dt>{{ t("common.scope") }}</dt>
             <dd>{{ filterSummary(draft) }}</dd>
           </div>
           <div>
-            <dt>Destination</dt>
+            <dt>{{ t("common.destination") }}</dt>
             <dd>{{ destination }}</dd>
           </div>
         </dl>
@@ -193,21 +198,23 @@ async function submit(event: SubmitEvent) {
       </section>
       <ConfirmDialog
         v-model="confirmDiscard"
-        title="Discard settings?"
-        message="You’ll lose the settings for this new backup."
-        cancel-label="Keep editing"
-        confirm-label="Discard changes"
+        :title="t('dialog.discardSettings')"
+        :message="t('dialog.discardNew')"
+        :cancel-label="t('dialog.keep')"
+        :confirm-label="t('dialog.discard')"
         @confirm="open = false"
       />
     </template>
     <template #footer>
       <p v-if="saveError" role="alert" class="w-full max-h-20 overflow-auto wrap-anywhere text-destructive">
-        Could not create backup. {{ saveError }}
+        {{ t("dialog.createError", { reason: saveError }) }}
       </p>
       <UiButton v-if="preview" variant="outline" class="mr-auto" :disabled="saving" @click="backToSettings">
-        <ArrowLeft aria-hidden="true" /> Back to settings
+        <ArrowLeft aria-hidden="true" /> {{ t("dialog.back") }}
       </UiButton>
-      <UiButton v-else variant="ghost" class="mr-auto" :disabled="saving" @click="dismiss">Cancel</UiButton>
+      <UiButton v-else variant="ghost" class="mr-auto" :disabled="saving" @click="dismiss">{{
+        t("common.cancel")
+      }}</UiButton>
       <UiButton
         v-if="!preview && options.projects.length"
         :form="formId"
@@ -216,7 +223,7 @@ async function submit(event: SubmitEvent) {
         variant="outline"
         :disabled="blocked"
       >
-        <ChartNoAxesCombined class="max-sm:hidden" aria-hidden="true" /> Evaluate
+        <ChartNoAxesCombined class="max-sm:hidden" aria-hidden="true" /> {{ t("dialog.evaluate") }}
       </UiButton>
       <UiButton
         v-if="options.projects.length"
@@ -227,7 +234,7 @@ async function submit(event: SubmitEvent) {
         :loading="saving"
       >
         <Plus v-if="!saving && !saveError" class="max-sm:hidden" aria-hidden="true" />
-        {{ saving ? "Creating…" : saveError ? "Retry" : "Create" }}
+        {{ saving ? t("dialog.creating") : saveError ? t("common.retry") : t("dialog.create") }}
       </UiButton>
     </template>
   </BackupDialog>

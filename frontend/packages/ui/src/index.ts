@@ -1,3 +1,7 @@
+export { en as uiEn, type UiMessages, type UiMessageOverrides } from "./i18n/en";
+export { de as uiDe } from "./i18n/de";
+export { useUiLocale } from "./i18n/useUiLocale";
+export { default as UiLocaleProvider } from "./UiLocaleProvider.vue";
 export type { Choice, FieldProps, PageRequest, TableColumn, ToastMessage, Tone } from "./types";
 export { default as UiAppShell } from "./UiAppShell.vue";
 export { default as UiBadge } from "./UiBadge.vue";

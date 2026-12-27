@@ -3,7 +3,10 @@ import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from "@lucide/vue";
 import { ToastClose, ToastDescription, ToastProvider, ToastRoot, ToastViewport } from "reka-ui";
 
 import UiButton from "./UiButton.vue";
+import { useUiLocale } from "./i18n/useUiLocale";
 import type { ToastMessage } from "./types";
+
+const { messages: copy } = useUiLocale();
 
 defineProps<{ messages: readonly ToastMessage[] }>();
 const emit = defineEmits<{ dismiss: [id: string] }>();
@@ -11,7 +14,7 @@ const icons = { neutral: Info, info: Info, success: CircleCheck, warning: Triang
 </script>
 
 <template>
-  <ToastProvider>
+  <ToastProvider :label="copy.toast.label">
     <ToastRoot
       v-for="message in messages"
       :key="message.id"
@@ -23,9 +26,9 @@ const icons = { neutral: Info, info: Info, success: CircleCheck, warning: Triang
       <component :is="icons[message.tone ?? 'neutral']" :size="18" aria-hidden="true" />
       <ToastDescription>{{ message.message }}</ToastDescription>
       <ToastClose as-child>
-        <UiButton size="icon" variant="ghost" aria-label="Dismiss notification"><X aria-hidden="true" /></UiButton>
+        <UiButton size="icon" variant="ghost" :aria-label="copy.toast.dismiss"><X aria-hidden="true" /></UiButton>
       </ToastClose>
     </ToastRoot>
-    <ToastViewport class="ui-toasts" />
+    <ToastViewport :label="copy.toast.viewport" class="ui-toasts" />
   </ToastProvider>
 </template>

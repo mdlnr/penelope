@@ -5,6 +5,7 @@ import SourceName from "@/components/SourceName.vue";
 import { useJobs } from "@/components/useJobs";
 import { formatBackupTime, isDeleted } from "@/helpers/backups";
 import { canRecover, jobFilters, jobKey, jobLabels, jobTones } from "@/helpers/jobs";
+import { t } from "@/i18n";
 import { type Backup, BackupType, type Job } from "@/models/api";
 import { type TableColumn, UiBadge, UiButton, UiDataTable, UiEmptyState, UiInput, UiSelect } from "@company/ui";
 import {
@@ -50,18 +51,20 @@ const {
   loadOlder,
   retry,
 } = useJobs(props);
-const columns: TableColumn<Job>[] = props.recoverable
-  ? [
-      { label: "Recovery point", key: "created", sortable: false },
-      { label: "Table & job ID", key: "source", sortable: false },
-      { label: "Commands", key: "outcome", align: "end", sortable: false },
-    ]
-  : [
-      { label: "Source & job ID", key: "source", sortable: false },
-      { label: "Created", key: "created", sortable: false },
-      { label: "Updated", key: "updated", sortable: false },
-      { label: "Status", key: "outcome", align: "end", sortable: false },
-    ];
+const columns = computed<TableColumn<Job>[]>(() =>
+  props.recoverable
+    ? [
+        { label: t("jobs.point"), key: "created", sortable: false },
+        { label: t("jobs.tableAndId"), key: "source", sortable: false },
+        { label: t("jobs.commands"), key: "outcome", align: "end", sortable: false },
+      ]
+    : [
+        { label: t("jobs.sourceAndId"), key: "source", sortable: false },
+        { label: t("common.created"), key: "created", sortable: false },
+        { label: t("details.updated"), key: "updated", sortable: false },
+        { label: t("common.status"), key: "outcome", align: "end", sortable: false },
+      ],
+);
 
 const expanded = ref("");
 const dateOpen = ref(false);
@@ -82,20 +85,17 @@ const canRequestCommands = computed(
   () => !!props.backup.id && props.backup.type === BackupType.BIG_QUERY && !isDeleted(props.backup),
 );
 const isExpanded = (row: Job) => expanded.value === jobKey(row);
-const statusName = computed(() => jobFilters.find((item) => item.value === status.value)?.label);
+const statusName = computed(() => jobFilters.value.find((item) => item.value === status.value)?.label);
 const hasMoreError = computed(() => !!error.value && more.value);
-const noJobs = computed(() => (props.recoverable ? "No recoverable jobs" : "No jobs yet"));
-const noMatches = computed(() => (props.recoverable ? "No matching recovery points" : "No matching jobs"));
+const noJobs = computed(() => (props.recoverable ? t("jobs.noneRecoverable") : t("jobs.empty")));
+const noMatches = computed(() => (props.recoverable ? t("jobs.noPoints") : t("jobs.noMatches")));
 const emptyTitle = computed(() =>
-  error.value && !more.value ? "Unable to load jobs" : filtering.value ? noMatches.value : noJobs.value,
+  error.value && !more.value ? t("jobs.loadError") : filtering.value ? noMatches.value : noJobs.value,
 );
 const emptyHint = computed(() => {
   if (error.value && !more.value) return error.value;
-  if (filtering.value)
-    return more.value ? "Try searching older jobs or clear the filters." : "Try another search or clear the filters.";
-  return props.recoverable
-    ? "Recovery points appear here when a backup job succeeds."
-    : "Jobs will appear here after this backup starts.";
+  if (filtering.value) return more.value ? t("jobs.moreHelp") : t("backup.noMatchesHelp");
+  return props.recoverable ? t("jobs.pointsHelp") : t("jobs.emptyHelp");
 });
 
 watch(filterKey, () => (expanded.value = ""));
@@ -121,10 +121,10 @@ function restore(row: Job) {
       <UiInput
         v-model="search"
         type="search"
-        :label="recoverable ? 'Search recovery points' : 'Search jobs'"
+        :label="recoverable ? t('jobs.searchPoints') : t('jobs.search')"
         hide-label
-        :placeholder="recoverable ? 'Table or job ID' : 'Search jobs'"
-        :title="recoverable ? 'Search by table or job ID' : 'Search by source, job ID or Google Cloud job ID'"
+        :placeholder="recoverable ? t('jobs.tableOrId') : t('jobs.search')"
+        :title="recoverable ? t('jobs.byTable') : t('jobs.bySource')"
       >
         <template #prefix><Search aria-hidden="true" /></template>
       </UiInput>
@@ -132,13 +132,13 @@ function restore(row: Job) {
         v-if="!recoverable"
         class="status-picker"
         :class="{ active: status }"
-        :title="statusName || 'Filter jobs by status'"
+        :title="statusName || t('jobs.statusFilter')"
       >
         <UiSelect
           v-model="status"
-          label="Filter jobs by status"
+          :label="t('jobs.statusFilter')"
           hide-label
-          placeholder="All statuses"
+          :placeholder="t('backup.allStatuses')"
           :options="jobFilters"
         />
         <SlidersHorizontal :size="17" aria-hidden="true" />
@@ -148,7 +148,7 @@ function restore(row: Job) {
           variant="outline"
           class="date-toggle"
           :class="{ active: recoveryDate }"
-          aria-label="Filter by recovery date"
+          :aria-label="t('jobs.dateFilter')"
           :aria-expanded="dateOpen"
           :aria-controls="dateId"
           @click="toggleDate"
@@ -159,45 +159,45 @@ function restore(row: Job) {
             :id="dateId"
             v-model="recoveryDate"
             type="date"
-            label="Recovery date"
+            :label="t('jobs.date')"
             hide-label
-            :title="'Recovery date · ' + zone"
+            :title="t('jobs.date') + ' · ' + zone"
           />
-          <span v-if="!recoveryDate" aria-hidden="true">All dates</span>
+          <span v-if="!recoveryDate" aria-hidden="true">{{ t("jobs.allDates") }}</span>
         </div>
       </template>
       <UiButton
         variant="outline"
-        aria-label="Refresh jobs"
-        title="Refresh jobs"
+        :aria-label="t('jobs.refresh')"
+        :title="t('jobs.refresh')"
         :loading="loading"
         :disabled="restoring"
         @click="refresh"
       >
-        <RefreshCw v-if="!loading" aria-hidden="true" /><span>Refresh</span>
+        <RefreshCw v-if="!loading" aria-hidden="true" /><span>{{ t("common.refresh") }}</span>
       </UiButton>
     </div>
     <div v-if="filtering && !error && (checked || !loading)" class="job-results">
       <span role="status">
         <span v-if="statusName" class="active-filter">{{ statusName }} · </span>
         <span v-if="recoveryDate && !dateOpen" class="selected-date">{{ recoveryDate }} · </span>
-        {{ rows.length }} {{ rows.length === 1 ? "match" : "matches" }}
-        <template v-if="more"> · {{ checked }} jobs checked</template>
+        {{ t("jobs.matches", rows.length) }}
+        <template v-if="more"> · {{ t("jobs.checked", checked) }}</template>
       </span>
       <UiButton v-if="more" size="sm" variant="outline" :disabled="loading" @click="loadOlder">
-        Search older jobs
+        {{ t("jobs.older") }}
       </UiButton>
-      <UiButton v-if="rows.length" variant="ghost" size="sm" title="Clear filters" @click="clearFilters">
-        <X aria-hidden="true" /><span>Clear</span>
+      <UiButton v-if="rows.length" variant="ghost" size="sm" :title="t('backup.clearFilters')" @click="clearFilters">
+        <X aria-hidden="true" /><span>{{ t("common.clear") }}</span>
       </UiButton>
     </div>
     <div v-if="hasMoreError" role="alert" class="job-results">
-      <span>Could not load older jobs. {{ error }}</span>
-      <UiButton size="sm" variant="outline" @click="retry">Try again</UiButton>
+      <span>{{ t("jobs.olderError", { reason: error }) }}</span>
+      <UiButton size="sm" variant="outline" @click="retry">{{ t("common.tryAgain") }}</UiButton>
     </div>
     <UiDataTable
       class="backup-jobs"
-      :label="recoverable ? 'Recoverable jobs' : 'Backup jobs'"
+      :label="recoverable ? t('jobs.recoverable') : t('jobs.title')"
       :columns="columns"
       :rows="rows"
       :total="filtering ? undefined : total"
@@ -216,30 +216,30 @@ function restore(row: Job) {
             type="button"
             class="source-toggle"
             :aria-label="
-              ['Job details for ' + (row.source || 'unknown source'), row.id || row.foreign_job_id]
+              [t('jobs.details', { source: row.source || t('jobs.unknown') }), row.id || row.foreign_job_id]
                 .filter(Boolean)
                 .join(' · ')
             "
-            :title="isExpanded(row) ? 'Hide job details' : 'Show job details'"
+            :title="isExpanded(row) ? t('jobs.hide') : t('jobs.show')"
             :aria-controls="isExpanded(row) ? detailsId : undefined"
             :aria-expanded="isExpanded(row)"
             @click="toggle(row)"
           >
             <ChevronRight :size="16" aria-hidden="true" />
-            <strong :title="row.source">{{ row.source || "Unknown source" }}</strong>
+            <strong :title="row.source">{{ row.source || t("jobs.unknownSource") }}</strong>
           </button>
-          <strong v-else :title="row.source">{{ row.source || "Unknown source" }}</strong>
+          <strong v-else :title="row.source">{{ row.source || t("jobs.unknownSource") }}</strong>
           <JobIdentifier
             v-if="!recoverable && (row.foreign_job_id || row.id)"
             compact
             :value="row.foreign_job_id || row.id || ''"
-            :label="row.foreign_job_id ? 'Google Cloud job ID' : 'job ID'"
+            :label="row.foreign_job_id ? t('jobs.cloudId') : t('jobs.identifier')"
           />
           <code v-else-if="recoverable" class="job-reference" :title="row.id">{{ row.id }}</code>
         </div>
       </template>
       <template #created="{ row }">
-        <span class="time-label">{{ recoverable ? "Recovery point" : "Created" }}&nbsp;</span>
+        <span class="time-label">{{ recoverable ? t("jobs.point") : t("common.created") }}&nbsp;</span>
         <JobTime :value="row.created" />
       </template>
       <template #updated="{ row }"><JobTime :value="row.updated" /></template>
@@ -249,13 +249,13 @@ function restore(row: Job) {
           variant="outline"
           size="sm"
           :disabled="restoring || !canRecover(row, backup.id)"
-          :aria-label="'Preview commands for job ' + (row.id || row.source)"
+          :aria-label="t('jobs.previewFor', { id: row.id || row.source })"
           :aria-current="selectedId === row.id ? 'true' : undefined"
           @click="restore(row)"
         >
-          Preview <ChevronRight aria-hidden="true" />
+          {{ t("jobs.preview") }} <ChevronRight aria-hidden="true" />
         </UiButton>
-        <UiBadge v-else-if="row.status" dot :tone="jobTones[row.status]" :title="row.status">{{
+        <UiBadge v-else-if="row.status" dot :tone="jobTones[row.status]" :title="jobLabels[row.status] ?? row.status">{{
           jobLabels[row.status] ?? row.status
         }}</UiBadge>
         <span v-else>—</span>
@@ -264,33 +264,33 @@ function restore(row: Job) {
         <div :id="detailsId" class="job-details">
           <dl>
             <div>
-              <dt>Source</dt>
+              <dt>{{ t("common.source") }}</dt>
               <dd><SourceName :value="row.source || '—'" /></dd>
             </div>
             <div v-if="row.id">
-              <dt>Job ID</dt>
-              <dd><JobIdentifier :value="row.id" label="job ID" /></dd>
+              <dt>{{ t("jobs.idTitle") }}</dt>
+              <dd><JobIdentifier :value="row.id" :label="t('jobs.identifier')" /></dd>
             </div>
             <div v-if="row.foreign_job_id">
-              <dt>Google Cloud job ID</dt>
-              <dd><JobIdentifier :value="row.foreign_job_id" label="Google Cloud job ID" /></dd>
+              <dt>{{ t("jobs.cloudId") }}</dt>
+              <dd><JobIdentifier :value="row.foreign_job_id" :label="t('jobs.cloudId')" /></dd>
             </div>
           </dl>
           <dl>
             <div>
-              <dt>Created</dt>
+              <dt>{{ t("common.created") }}</dt>
               <dd>{{ formatBackupTime(row.created) }}</dd>
             </div>
             <div>
-              <dt>Updated</dt>
+              <dt>{{ t("details.updated") }}</dt>
               <dd>{{ formatBackupTime(row.updated) }}</dd>
             </div>
             <div v-if="row.deleted">
-              <dt>Deleted</dt>
+              <dt>{{ t("status.BackupDeleted") }}</dt>
               <dd>{{ formatBackupTime(row.deleted) }}</dd>
             </div>
             <div>
-              <dt>Time zone</dt>
+              <dt>{{ t("jobs.zone") }}</dt>
               <dd>{{ zone }}</dd>
             </div>
           </dl>
@@ -300,7 +300,7 @@ function restore(row: Job) {
             variant="outline"
             @click="restore(row)"
           >
-            <Terminal aria-hidden="true" />Get recovery commands
+            <Terminal aria-hidden="true" />{{ t("jobs.getCommands") }}
           </UiButton>
         </div>
       </template>
@@ -310,9 +310,11 @@ function restore(row: Job) {
             ><TriangleAlert v-if="error && !more" /><SearchX v-else-if="filtering" /><History v-else
           /></template>
           <UiButton v-if="error && !hasMoreError" variant="outline" @click="retry"
-            ><RefreshCw aria-hidden="true" />Try again</UiButton
+            ><RefreshCw aria-hidden="true" />{{ t("common.tryAgain") }}</UiButton
           >
-          <UiButton v-else-if="filtering" variant="outline" @click="clearFilters">Clear filters</UiButton>
+          <UiButton v-else-if="filtering" variant="outline" @click="clearFilters">{{
+            t("backup.clearFilters")
+          }}</UiButton>
         </UiEmptyState>
       </template>
     </UiDataTable>

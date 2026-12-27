@@ -1,3 +1,4 @@
+import { i18n } from "@/i18n";
 import router from "@/router";
 import { createPinia } from "pinia";
 import type { App } from "vue";
@@ -44,5 +45,5 @@ export async function registerPlugins(app: App) {
   }
 
   registerConstants(app);
-  app.use(createPinia()).use(router);
+  app.use(i18n).use(createPinia()).use(router);
 }

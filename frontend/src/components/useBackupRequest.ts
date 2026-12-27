@@ -1,4 +1,4 @@
-import { ref, shallowRef, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 
 // Lookups and previews follow the open dialog. Clear the previous result immediately,
 // and never apply a response after the selection has changed or the dialog has closed.
@@ -9,13 +9,14 @@ export function useBackupRequest<K, T>(
 ) {
   const data = shallowRef<T>();
   const loading = ref(false);
-  const error = ref("");
+  const failure = shallowRef<{ reason: unknown }>();
+  const error = computed(() => (failure.value ? message(failure.value.reason) : ""));
   const revision = ref(0);
   watch(
     [source, revision],
     async ([key], _, onCleanup) => {
       data.value = undefined;
-      error.value = "";
+      failure.value = undefined;
       loading.value = key !== undefined;
       if (key === undefined) return;
       let active = true;
@@ -28,7 +29,7 @@ export function useBackupRequest<K, T>(
         const response = await request;
         if (active) data.value = response;
       } catch (reason) {
-        if (active) error.value = message(reason);
+        if (active) failure.value = { reason };
       } finally {
         if (active) loading.value = false;
       }

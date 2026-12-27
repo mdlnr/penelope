@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { useNavigate } from "@/router/navigate";
 import { usePrincipalStore, useRouteStore } from "@/stores";
 import { UiButton, UiDialog } from "@company/ui";
@@ -36,9 +37,9 @@ onMounted(() => {
     persistent
     size="sm"
     :loading="!loginFailed"
-    :title="loginFailed ? 'Login failed' : 'Signing in'"
-    :description="loginFailed ? 'Could not load your user information.' : 'Loading your account…'"
+    :title="loginFailed ? t('app.signInFailed') : t('app.signingIn')"
+    :description="loginFailed ? t('app.accountError') : t('app.loadingAccount')"
   >
-    <UiButton v-if="loginFailed" @click="retryLogin">Retry</UiButton>
+    <UiButton v-if="loginFailed" @click="retryLogin">{{ t("common.retry") }}</UiButton>
   </UiDialog>
 </template>

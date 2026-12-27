@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { backupSchedule, formatDays } from "@/helpers/backups";
+import { t } from "@/i18n";
 import { type Backup, BackupStrategy } from "@/models/api";
 import { computed } from "vue";
 
@@ -14,19 +15,19 @@ const retention = computed(() =>
 <template>
   <dl class="summary grid text-muted-foreground grid-cols-2 min-[32rem]:grid-cols-4 rounded-panel bg-subtle">
     <div>
-      <dt>Schedule</dt>
+      <dt>{{ t("common.schedule") }}</dt>
       <dd>{{ backupSchedule(backup) }}</dd>
     </div>
     <div>
-      <dt>Retention</dt>
-      <dd>{{ retention ? formatDays(retention) : "Indefinite" }}</dd>
+      <dt>{{ t("common.retention") }}</dt>
+      <dd>{{ retention ? formatDays(retention) : t("common.indefinite") }}</dd>
     </div>
     <div>
-      <dt title="Recovery point objective">RPO</dt>
+      <dt :title="t('common.rpo')">RPO</dt>
       <dd>{{ backup.recovery_point_objective ? `${backup.recovery_point_objective} h` : "—" }}</dd>
     </div>
     <div>
-      <dt title="Recovery time objective">RTO</dt>
+      <dt :title="t('common.rto')">RTO</dt>
       <dd>{{ backup.recovery_time_objective ? `${backup.recovery_time_objective} min` : "—" }}</dd>
     </div>
   </dl>

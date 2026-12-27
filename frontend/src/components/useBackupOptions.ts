@@ -2,6 +2,7 @@ import { useBackupRequest } from "@/components/useBackupRequest";
 import { type BackupDraft, usesNativeSnapshots } from "@/helpers/backupForm";
 import { backupError } from "@/helpers/backups";
 import { capitalize } from "@/helpers/filters";
+import { t } from "@/i18n";
 import { BackupType, DefaultService } from "@/models/api";
 import { usePrincipalStore } from "@/stores";
 import { type Ref, computed, reactive } from "vue";
@@ -24,12 +25,12 @@ export function useBackupOptions(open: Ref<boolean>, draft: Ref<BackupDraft>) {
           classes.storage_classes?.sort().map((value) => ({ label: capitalize(value.toLowerCase()), value })) ?? [],
       };
     },
-    (reason) => backupError(reason, "Could not load storage options."),
+    (reason) => backupError(reason, t("form.storageError")),
   );
   const projectInfo = useBackupRequest(
     () => (open.value ? draft.value.project : undefined),
     async (project) => (await DefaultService.getSourceProject(project)).source_project,
-    (reason) => backupError(reason, "Could not load project details."),
+    (reason) => backupError(reason, t("form.projectError")),
   );
   const sources = useBackupRequest(
     () => {
@@ -43,7 +44,7 @@ export function useBackupOptions(open: Ref<boolean>, draft: Ref<BackupDraft>) {
           : (await DefaultService.getDatasets(project)).datasets;
       return names?.sort() ?? [];
     },
-    (reason) => backupError(reason, "Could not load sources."),
+    (reason) => backupError(reason, t("form.sourceError")),
   );
 
   const missingStorage = computed(() => !storage.data.value?.classes.length || !storage.data.value?.regions.length);

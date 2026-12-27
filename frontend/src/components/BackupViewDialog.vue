@@ -8,6 +8,7 @@ import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { useBackup } from "@/components/useBackup";
 import { backupDraft, createPayload } from "@/helpers/backupForm";
 import { backupError, isDeleted, sourceName } from "@/helpers/backups";
+import { t } from "@/i18n";
 import { DefaultService, type Job } from "@/models/api";
 import { UiButton, UiTabs } from "@company/ui";
 import { CircleCheck, Pencil } from "@lucide/vue";
@@ -38,11 +39,14 @@ const cleanupRequested = ref(false);
 const editable = computed(() => backup.value && !isDeleted(backup.value));
 const tabs = computed(() => {
   const items = [
-    { label: "Details", value: "details" },
-    { label: "Jobs", value: "jobs" },
+    { label: t("dialog.detailsTab"), value: "details" },
+    { label: t("dialog.jobsTab"), value: "jobs" },
   ];
   if (editable.value) {
-    items.push({ label: "Recovery", value: "recovery" }, { label: "Costs & checks", value: "evaluation" });
+    items.push(
+      { label: t("common.recovery"), value: "recovery" },
+      { label: t("dialog.evaluationTab"), value: "evaluation" },
+    );
   }
   return items;
 });
@@ -77,7 +81,7 @@ async function cleanup() {
       reload();
     }
   } catch (error) {
-    if (props.id === id) cleanupError.value = backupError(error, "Could not request cleanup. Please try again.");
+    if (props.id === id) cleanupError.value = backupError(error, t("cleanup.error"));
   } finally {
     cleaning.value = false;
   }
@@ -90,7 +94,7 @@ async function cleanup() {
       <UiTabs
         v-model="tab"
         class="backup-tabs"
-        label="Backup information"
+        :label="t('dialog.info')"
         :items="tabs"
         :keep-mounted="['jobs', 'recovery', 'evaluation']"
       >
@@ -103,9 +107,9 @@ async function cleanup() {
       </UiTabs>
       <ConfirmDialog
         v-model="confirmCleanup"
-        title="Clean up the trashcan?"
-        :message="`This permanently removes the deleted objects in the trashcan for ${sourceName(item) || item.id}. This cannot be undone.`"
-        confirm-label="Clean up"
+        :title="t('cleanup.confirm')"
+        :message="t('cleanup.warning', { name: sourceName(item) || item.id })"
+        :confirm-label="t('cleanup.submit')"
         :error="cleanupError"
         :loading="cleaning"
         @confirm="cleanup"
@@ -114,12 +118,12 @@ async function cleanup() {
     <template #footer>
       <span v-if="updated || cleanupRequested" role="status" class="mr-auto flex items-center gap-2">
         <CircleCheck :size="16" class="text-success" aria-hidden="true" />
-        {{ cleanupRequested ? "Trashcan cleanup requested" : "Backup updated" }}
+        {{ cleanupRequested ? t("cleanup.requested") : t("backup.updated") }}
       </span>
       <div class="flex gap-2">
-        <UiButton variant="outline" @click="open = false">Close</UiButton>
+        <UiButton variant="outline" @click="open = false">{{ t("common.close") }}</UiButton>
         <UiButton v-if="editable" :disabled="cleaning" @click="emit('edit')">
-          <Pencil aria-hidden="true" /> Edit backup
+          <Pencil aria-hidden="true" /> {{ t("backup.edit") }}
         </UiButton>
       </div>
     </template>
@@ -157,6 +161,16 @@ async function cleanup() {
 @media (max-width: 30rem) {
   .backup-tabs :deep(> .ui-tab-list) {
     justify-content: space-between;
+    gap: var(--ui-space-2);
+  }
+}
+@media (max-width: 23rem) {
+  .backup-tabs :deep(> .ui-tab-list) {
+    font-size: 0.8125rem;
+    padding-inline: var(--ui-space-2);
+  }
+  .backup-tabs :deep(> .ui-tab-list button) {
+    padding-inline: 0;
   }
 }
 </style>

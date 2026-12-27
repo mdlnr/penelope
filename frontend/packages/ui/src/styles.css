@@ -427,7 +427,7 @@
   }
 
   .ui-tags input {
-    min-width: 6rem;
+    min-width: min(100%, 11rem);
     max-width: 100%;
     flex: 1;
     background: none;

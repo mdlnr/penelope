@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { type BackupListFilters, sourceLabels } from "@/helpers/backupList";
 import { statusLabels } from "@/helpers/backups";
+import { t } from "@/i18n";
 import { UiButton, UiInput, UiSelect } from "@company/ui";
 import { Search, SlidersHorizontal, X } from "@lucide/vue";
 import { computed, ref } from "vue";
@@ -8,7 +9,7 @@ import { computed, ref } from "vue";
 defineProps<{ projects: string[]; disabled: boolean }>();
 const filters = defineModel<BackupListFilters>({ required: true });
 const expanded = ref(false);
-const statuses = Object.entries(statusLabels).map(([value, label]) => ({ value, label }));
+const statuses = computed(() => Object.entries(statusLabels.value).map(([value, label]) => ({ value, label })));
 const sources = Object.entries(sourceLabels).map(([value, label]) => ({ value, label }));
 const count = computed(
   () => [filters.value.project, filters.value.status, filters.value.source].filter(Boolean).length,
@@ -20,44 +21,44 @@ const count = computed(
     <UiInput
       v-model="filters.search"
       type="search"
-      label="Search backups"
+      :label="t('backup.search')"
       hide-label
-      placeholder="Search backups"
+      :placeholder="t('backup.search')"
       :disabled="disabled"
     >
       <template #prefix><Search aria-hidden="true" /></template>
     </UiInput>
     <UiButton class="filter-toggle" variant="outline" :aria-expanded="expanded" @click="expanded = !expanded">
-      <SlidersHorizontal aria-hidden="true" /><span class="filter-label">Filters</span
+      <SlidersHorizontal aria-hidden="true" /><span class="filter-label">{{ t("backup.filters") }}</span
       ><span v-if="count">{{ count }}</span>
     </UiButton>
     <div class="status">
       <UiSelect
         v-model="filters.status"
-        label="Filter by status"
+        :label="t('backup.byStatus')"
         hide-label
         :options="statuses"
-        placeholder="All statuses"
+        :placeholder="t('backup.allStatuses')"
         :disabled="disabled"
       />
     </div>
     <div class="project">
       <UiSelect
         v-model="filters.project"
-        label="Filter by project"
+        :label="t('backup.byProject')"
         hide-label
         :options="projects"
-        placeholder="All projects"
+        :placeholder="t('backup.allProjects')"
         :disabled="disabled"
       />
     </div>
     <div class="type">
       <UiSelect
         v-model="filters.source"
-        label="Filter by source"
+        :label="t('backup.bySource')"
         hide-label
         :options="sources"
-        placeholder="All sources"
+        :placeholder="t('backup.allSources')"
         :disabled="disabled"
       />
     </div>
@@ -65,12 +66,12 @@ const count = computed(
       v-if="count"
       class="clear"
       variant="ghost"
-      aria-label="Reset filters"
-      title="Reset filters"
+      :aria-label="t('backup.resetFilters')"
+      :title="t('backup.resetFilters')"
       :disabled="disabled"
       @click="filters = { search: '' }"
     >
-      <X aria-hidden="true" /><span>Clear</span>
+      <X aria-hidden="true" /><span>{{ t("common.clear") }}</span>
     </UiButton>
   </div>
 </template>
