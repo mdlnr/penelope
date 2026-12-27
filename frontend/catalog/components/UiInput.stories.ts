@@ -16,7 +16,7 @@ const meta = {
 } satisfies Meta<typeof UiInput>;
 export default meta;
 type Story = StoryObj<typeof meta>;
-export const Default: Story = {};
+export const Default: Story = { args: { help: "Use the name your teammates will recognize in the project list." } };
 export const Invalid: Story = {
   args: { label: "Work email", type: "email", modelValue: "alex@", error: "Enter a complete email address." },
   render: (args) => ({

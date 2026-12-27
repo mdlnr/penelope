@@ -18,6 +18,12 @@ export function backupDraft(backup: Backup = {}) {
 
 export type BackupDraft = ReturnType<typeof backupDraft>;
 
+export const strategyLabels = {
+  [BackupStrategy.SNAPSHOT]: "Recurring snapshot",
+  [BackupStrategy.ONESHOT]: "One-time snapshot",
+  [BackupStrategy.MIRROR]: "Hourly mirror",
+};
+
 export function allowsNativeSnapshots(draft: BackupDraft) {
   return (
     draft.type === BackupType.BIG_QUERY &&
@@ -27,6 +33,33 @@ export function allowsNativeSnapshots(draft: BackupDraft) {
 
 export function usesNativeSnapshots(draft: BackupDraft) {
   return allowsNativeSnapshots(draft) && !!draft.bigquery_options.use_native_table_snapshots;
+}
+
+export function backupFilters(draft: BackupDraft) {
+  if (draft.type === BackupType.BIG_QUERY) {
+    return { include: draft.bigquery_options.table, exclude: draft.bigquery_options.excluded_tables };
+  }
+  return { include: draft.gcs_options.include_prefixes, exclude: draft.gcs_options.exclude_prefixes };
+}
+
+export function filterConflict(draft: BackupDraft) {
+  const { include, exclude } = backupFilters(draft);
+  if (!include?.length || !exclude?.length) return;
+  // The backend adds a trailing slash to Cloud Storage prefixes before comparing them.
+  const normalize = (name: string) =>
+    draft.type === BackupType.CLOUD_STORAGE && !name.endsWith("/") ? `${name}/` : name;
+  const included = new Set(include.map(normalize));
+  return exclude.find((name) => included.has(normalize(name)));
+}
+
+export function filterSummary(draft: BackupDraft) {
+  const { include, exclude } = backupFilters(draft);
+  const scope = include?.length
+    ? `${include.length} included`
+    : draft.type === BackupType.BIG_QUERY
+      ? "All tables"
+      : "All paths";
+  return exclude?.length ? `${scope} · ${exclude.length} excluded` : scope;
 }
 
 export function createPayload(draft: BackupDraft): CreateRequest {

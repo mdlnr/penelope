@@ -12,6 +12,7 @@ const model = defineModel<string>();
     :id="id"
     :label="label"
     :hide-label="hideLabel"
+    :help="help"
     :hint="hint"
     :error="error"
     :required="required"

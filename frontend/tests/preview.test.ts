@@ -3,9 +3,6 @@ import { type Backup, CancelablePromise } from "@/models/api";
 import { expect, it, vi } from "vitest";
 import { effectScope, nextTick, ref } from "vue";
 
-const addNotification = vi.hoisted(() => vi.fn());
-vi.mock("@/stores", () => ({ useNotificationsStore: () => ({ addNotification }) }));
-
 it("cancels outdated previews and ignores the previous result and cancellation", async () => {
   const form = ref<Backup | undefined>({ project: "first" });
   const first = new CancelablePromise<string>(() => {});
@@ -27,6 +24,6 @@ it("cancels outdated previews and ignores the previous result and cancellation",
   form.value = undefined;
   await nextTick();
   expect(preview.result.value).toBeUndefined();
-  expect(addNotification).not.toHaveBeenCalled();
+  expect(preview.error.value).toBe("");
   scope.stop();
 });

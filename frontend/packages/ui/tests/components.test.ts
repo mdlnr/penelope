@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { type VNode, createApp, h, nextTick, ref } from "vue";
 
 import { UiButton, UiCheckbox, UiDialog, UiInput, UiSelect, UiTabs, UiTagsInput } from "../src";
+import { stubTooltipLayout } from "./resizeObserver";
 
 const cleanups: (() => void)[] = [];
 
@@ -20,6 +21,7 @@ function mount(render: () => VNode) {
 
 afterEach(() => {
   cleanups.splice(0).forEach((cleanup) => cleanup());
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -53,6 +55,41 @@ it("keeps labels and help connected, reports errors and emits numbers rather tha
   await nextTick();
   expect(input.getAttribute("aria-invalid")).toBe("true");
   expect(description()).toBe(error.value);
+});
+
+it("offers field help on focus or tap without submitting the form or replacing validation feedback", async () => {
+  stubTooltipLayout();
+  const submit = vi.fn((event: Event) => event.preventDefault());
+  const root = mount(() =>
+    h("form", { onSubmit: submit }, [
+      h(UiInput, { label: "Hours", help: "Use 24 for a day.", error: "Enter a whole number." }),
+      h(UiSelect, { label: "Region", help: "Pick the destination.", options: ["eu"] }),
+    ]),
+  );
+  const input = root.querySelector("input")!;
+  const [hours, region] = Array.from(root.querySelectorAll("button"));
+  const tooltip = () => document.querySelector('[role="tooltip"]');
+  expect(root.querySelector("label")!.control).toBe(input);
+  expect(root.querySelector("label button")).toBeNull();
+  expect(hours.type).toBe("button");
+  expect(hours.getAttribute("aria-label")).toBe("Help for Hours");
+  expect(tooltip()).toBeNull();
+  hours.focus();
+  await nextTick();
+  expect(tooltip()?.textContent).toBe("Use 24 for a day.");
+  expect(hours.getAttribute("aria-describedby")).toBe(tooltip()?.id);
+  expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toBe("Enter a whole number.");
+  hours.click();
+  await nextTick();
+  expect(tooltip()?.textContent).toBe("Use 24 for a day.");
+  input.focus();
+  await vi.waitFor(() => expect(tooltip()?.textContent).toBeUndefined());
+  region.click();
+  await nextTick();
+  expect(tooltip()?.textContent).toBe("Pick the destination.");
+  region.click();
+  await vi.waitFor(() => expect(tooltip()?.textContent).toBeUndefined());
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it("preserves native form behavior for selects, checkboxes and default buttons", async () => {
@@ -116,7 +153,9 @@ it("commits tag input on Enter and blur and provides named removal controls", as
   input.value = "logs";
   input.dispatchEvent(new FocusEvent("blur"));
   await vi.waitFor(() => expect(tags.value).toEqual(["events", "logs"]));
-  root.querySelector<HTMLButtonElement>('[aria-label="Remove events"]')!.click();
+  const remove = root.querySelector<HTMLButtonElement>('[aria-label="Remove events from Paths"]')!;
+  expect(remove.hasAttribute("aria-labelledby")).toBe(false);
+  remove.click();
   await vi.waitFor(() => expect(tags.value).toEqual(["logs"]));
   root.querySelector<HTMLButtonElement>('[aria-label="Clear Paths"]')!.click();
   await vi.waitFor(() => expect(tags.value).toEqual([]));
@@ -237,4 +276,35 @@ it("switches named tab panels with the keyboard", async () => {
   tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(active.value).toBe("target"));
   expect(root.querySelector('[role="tabpanel"]:not([hidden])')?.textContent).toBe("Second");
+});
+
+it("mounts retained tabs on first visit and releases other panels when hidden", async () => {
+  const active = ref("one");
+  const root = mount(() =>
+    h(
+      UiTabs,
+      {
+        label: "Settings",
+        items: [
+          { label: "One", value: "one" },
+          { label: "Two", value: "two" },
+        ],
+        modelValue: active.value,
+        keepMounted: ["two"],
+      },
+      { one: () => h("p", "First"), two: () => h("input") },
+    ),
+  );
+  expect(root.querySelector("input")).toBeNull();
+  active.value = "two";
+  await nextTick();
+  expect(root.querySelector("p")).toBeNull();
+  const field = root.querySelector("input")!;
+  field.value = "saved locally";
+  active.value = "one";
+  await vi.waitFor(() => expect(field.closest("[role=tabpanel]")?.hasAttribute("hidden")).toBe(true));
+  active.value = "two";
+  await vi.waitFor(() => expect(root.querySelector("[role=tabpanel]:not([hidden]) input")).toBe(field));
+  expect(root.querySelector("input")).toBe(field);
+  expect(field.value).toBe("saved locally");
 });

@@ -256,9 +256,65 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .ui-field > label,
+  .ui-field-label {
+    display: flex;
+    align-items: center;
+  }
+
+  .ui-field-label label,
   .ui-checkbox {
     font-weight: 550;
+  }
+
+  .ui-help {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: var(--ui-space-1);
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+    margin-block: -0.25rem;
+    padding: 0 var(--ui-space-1);
+    border: 0;
+    border-radius: var(--ui-radius);
+    background: transparent;
+    color: var(--ui-primary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: help;
+  }
+
+  .ui-help:is(:hover, :focus-visible, [data-state$="-open"]) {
+    color: var(--ui-primary-hover);
+    background: var(--ui-subtle);
+  }
+
+  .ui-help:focus-visible {
+    outline-offset: -2px;
+    outline-width: 2px;
+  }
+
+  .ui-help-content {
+    z-index: calc(var(--ui-z-dialog) + 1);
+    width: max-content;
+    max-width: min(21rem, var(--reka-tooltip-content-available-width, 100vw - 1.5rem));
+    padding: 0.625rem 0.875rem;
+    background: var(--ui-deep-purple);
+    color: var(--ui-white);
+    border-radius: var(--ui-radius);
+    box-shadow: var(--ui-shadow-overlay);
+    overflow-wrap: anywhere;
+  }
+
+  .ui-help-content > div {
+    max-height: calc(var(--reka-tooltip-content-available-height, 100dvh) - 1.25rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .ui-help-arrow {
+    fill: var(--ui-deep-purple);
   }
 
   .ui-required,
@@ -269,6 +325,7 @@
   .ui-hint,
   .ui-field-error {
     display: block;
+    overflow-wrap: anywhere;
     font-weight: 400;
     font-size: var(--ui-text-xs);
   }
@@ -488,6 +545,19 @@
 
   .ui-dialog[data-size="lg"] {
     --dialog-width: 66rem;
+  }
+
+  .ui-dialog-heading {
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+
+  .ui-dialog-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ui-space-1) var(--ui-space-3);
   }
 
   .ui-dialog-header h2 {

@@ -1,134 +1,89 @@
 <script setup lang="ts">
 import BackupCreateDialog from "@/components/BackupCreateDialog.vue";
+import BackupListFilters from "@/components/BackupListFilters.vue";
+import BackupSelection from "@/components/BackupSelection.vue";
 import BackupTable from "@/components/BackupTable.vue";
-import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
-import { isActive, statusLabels } from "@/helpers/backups";
-import { type Backup, BackupStatus, DefaultService } from "@/models/api";
-import Notification from "@/models/notification";
-import { useNotificationsStore } from "@/stores";
-import { UiButton, UiCard, UiEmptyState, UiInput, UiPageHeader, UiSelect } from "@company/ui";
-import { Archive, Pause, Play, Plus, RefreshCw, Search, SearchX, Trash2, TriangleAlert, X } from "@lucide/vue";
-import { computed, ref, watch } from "vue";
+import { type BackupListFilters as Filters, backupSearchText } from "@/helpers/backupList";
+import { backupError } from "@/helpers/backups";
+import { type Backup, DefaultService } from "@/models/api";
+import { UiButton, UiCard, UiEmptyState, UiPageHeader } from "@company/ui";
+import { Archive, Plus, RefreshCw, SearchX, TriangleAlert } from "@lucide/vue";
+import { computed, ref, shallowRef, watch } from "vue";
 
-const notifications = useNotificationsStore();
-const backups = ref<Backup[]>([]);
+const backups = shallowRef<Backup[]>([]);
 const selected = ref<Backup[]>([]);
 const showCreate = ref(false);
-const showDelete = ref(false);
-const search = ref("");
-const status = ref<string>();
+const filters = ref<Filters>({ search: "" });
 const loading = ref(false);
 const updating = ref(false);
-const failed = ref(false);
-const statusOptions = Object.entries(statusLabels).map(([value, label]) => ({ value, label }));
-const rows = computed(() =>
-  status.value ? backups.value.filter((backup) => backup.status === status.value) : backups.value,
+const error = ref("");
+const projects = computed(() =>
+  [...new Set(backups.value.flatMap((row) => (row.project ? [row.project] : [])))].sort(),
 );
-const selectedCount = computed(() => selected.value.length);
-const canResume = computed(() => selected.value.every((backup) => backup.status === BackupStatus.PAUSED));
-const canPause = computed(() => selected.value.every(isActive));
-const canDelete = computed(() =>
-  selected.value.every((backup) => isActive(backup) || backup.status === BackupStatus.FINISHED),
-);
-const selectionLabel = computed(() => `${selectedCount.value} backup${selectedCount.value === 1 ? "" : "s"}`);
-
-// Never apply an action to rows hidden by a changed filter.
-watch([search, status], () => (selected.value = []));
-
-async function refresh() {
-  loading.value = true;
-  failed.value = false;
-  selected.value = [];
-  await DefaultService.getBackups()
-    .then(({ backups: items }) => (backups.value = items ?? []))
-    .catch((error) => {
-      failed.value = true;
-      notifications.handleError(error);
-    })
-    .finally(() => (loading.value = false));
-}
-
-async function changeStatus(next: BackupStatus, verb: string) {
-  if (!selectedCount.value || updating.value) return;
-  updating.value = true;
-  await Promise.all(
-    selected.value.map(({ id }) =>
-      DefaultService.patchBackups({ backup_id: id, status: next })
-        .then(() =>
-          notifications.addNotification(new Notification({ message: `Backup ${id} ${verb}`, color: "success" })),
-        )
-        .catch(notifications.handleError),
-    ),
+const searchText = computed(() => backups.value.map(backupSearchText));
+const filterKey = computed(() => JSON.stringify(filters.value));
+const filtered = computed(() => Object.values(filters.value).some((value) => value?.trim()));
+const rows = computed(() => {
+  const { search, status, project, source } = filters.value;
+  const terms = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  return backups.value.filter(
+    (row, index) =>
+      (!status || row.status === status) &&
+      (!project || row.project === project) &&
+      (!source || row.type === source) &&
+      terms.every((term) => searchText.value[index].includes(term)),
   );
-  showDelete.value = false;
-  updating.value = false;
-  await refresh();
+});
+watch(filterKey, () => (selected.value = []));
+
+let request = 0;
+async function refresh() {
+  const current = ++request;
+  loading.value = true;
+  error.value = "";
+  selected.value = [];
+  try {
+    const response = await DefaultService.getBackups();
+    if (current === request) backups.value = response.backups ?? [];
+  } catch (reason) {
+    if (current === request) error.value = backupError(reason, "Check your connection and try again.");
+  } finally {
+    if (current === request) loading.value = false;
+  }
 }
 
 refresh();
 </script>
 
 <template>
-  <UiPageHeader title="Backups">
+  <UiPageHeader title="Backups" class="backups-heading">
+    <span v-if="!error && (!loading || backups.length)" role="status" class="result-count">
+      {{ rows.length }}<span v-if="filtered" class="max-[23rem]:sr-only"> of {{ backups.length }}</span>
+      <span class="sr-only">{{ backups.length === 1 ? "backup" : "backups" }}</span>
+    </span>
     <template #actions>
-      <UiButton variant="outline" :loading="loading" :disabled="updating" @click="refresh">
-        <RefreshCw v-if="!loading" aria-hidden="true" /> Refresh
+      <UiButton
+        variant="outline"
+        aria-label="Refresh"
+        title="Refresh"
+        class="refresh"
+        :loading="loading"
+        :disabled="updating"
+        @click="refresh"
+      >
+        <RefreshCw v-if="!loading" aria-hidden="true" /> <span>Refresh</span>
       </UiButton>
-      <UiButton :disabled="updating" @click="showCreate = true"><Plus aria-hidden="true" /> Create backup</UiButton>
+      <UiButton class="create" :disabled="updating" @click="showCreate = true"
+        ><Plus aria-hidden="true" /> Create backup</UiButton
+      >
     </template>
   </UiPageHeader>
 
-  <UiCard flush>
+  <UiCard flush class="backup-list">
     <template #header>
-      <div class="flex flex-wrap gap-3 grow">
-        <div class="w-full sm:max-w-sm">
-          <UiInput
-            v-model="search"
-            type="search"
-            label="Search backups"
-            hide-label
-            placeholder="Search backups"
-            :disabled="updating"
-          >
-            <template #prefix><Search /></template>
-          </UiInput>
-        </div>
-        <UiSelect
-          v-model="status"
-          label="Filter by status"
-          hide-label
-          :options="statusOptions"
-          placeholder="All statuses"
-          :disabled="updating"
-        />
-      </div>
-      <div v-if="selectedCount" class="flex flex-wrap gap-2 items-center">
-        <UiButton variant="ghost" size="sm" :disabled="updating" @click="selected = []">
-          {{ selectedCount }} selected <X aria-label="Clear selection" />
-        </UiButton>
-        <UiButton
-          variant="outline"
-          size="sm"
-          :disabled="updating || !canResume"
-          @click="changeStatus(BackupStatus.NOT_STARTED, 'resumed')"
-          ><Play aria-hidden="true" />Resume</UiButton
-        >
-        <UiButton
-          variant="outline"
-          size="sm"
-          :disabled="updating || !canPause"
-          @click="changeStatus(BackupStatus.PAUSED, 'paused')"
-          ><Pause aria-hidden="true" />Pause</UiButton
-        >
-        <UiButton variant="danger" size="sm" :disabled="updating || !canDelete" @click="showDelete = true"
-          ><Trash2 aria-hidden="true" />Delete</UiButton
-        >
-      </div>
-      <span v-else-if="!loading && !failed" class="text-sm text-muted-foreground"
-        >{{ backups.length }} {{ backups.length === 1 ? "backup" : "backups" }}</span
-      >
+      <BackupListFilters v-model="filters" :projects="projects" :disabled="updating" />
     </template>
-    <UiEmptyState v-if="failed" title="Unable to load backups" description="Refresh to try again.">
+    <UiEmptyState v-if="error" role="alert" title="Unable to load backups" :description="error" class="wrap-anywhere">
       <template #icon><TriangleAlert /></template>
       <UiButton variant="outline" @click="refresh">Try again</UiButton>
     </UiEmptyState>
@@ -136,25 +91,18 @@ refresh();
       v-else
       v-model="selected"
       :rows="rows"
-      :query="search"
+      :filter-key="filterKey"
       :loading="loading || updating"
       @updated="refresh"
     >
       <template #empty>
         <UiEmptyState
-          v-if="search || status"
+          v-if="filtered"
           title="No matching backups"
           description="Try another search or clear the filters."
         >
           <template #icon><SearchX /></template>
-          <UiButton
-            variant="outline"
-            @click="
-              search = '';
-              status = undefined;
-            "
-            >Clear filters</UiButton
-          >
+          <UiButton variant="outline" @click="filters = { search: '' }">Clear filters</UiButton>
         </UiEmptyState>
         <UiEmptyState
           v-else
@@ -165,14 +113,64 @@ refresh();
         </UiEmptyState>
       </template>
     </BackupTable>
+    <BackupSelection v-if="selected.length" v-model="selected" v-model:updating="updating" @updated="refresh" />
   </UiCard>
   <BackupCreateDialog v-model="showCreate" @created="refresh" />
-  <ConfirmDialog
-    v-model="showDelete"
-    :title="'Delete ' + selectionLabel + '?'"
-    message="The selected backups will be marked for deletion."
-    confirm-label="Delete"
-    :loading="updating"
-    @confirm="changeStatus(BackupStatus.TO_DELETE, 'marked for deletion')"
-  />
 </template>
+
+<style scoped>
+.backup-list {
+  container: list / inline-size;
+}
+.backups-heading :deep(> div:first-child) {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-3);
+}
+.result-count {
+  padding: 0.125rem 0.6rem;
+  color: var(--ui-primary);
+  background: var(--ui-info-bg);
+  border-radius: var(--ui-radius);
+  font-size: var(--ui-text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 32rem) {
+  .backups-heading {
+    gap: 0.5rem;
+    margin-bottom: var(--ui-space-4);
+  }
+  .backups-heading :deep(h1) {
+    font-size: 1.375rem;
+  }
+  .backups-heading :deep(> div:first-child) {
+    gap: 0.5rem;
+  }
+  .result-count {
+    font-size: var(--ui-text-xs);
+    padding-inline: 0.375rem;
+  }
+  .refresh {
+    width: 2.5rem;
+    padding: 0;
+  }
+  .refresh span {
+    display: none;
+  }
+  .create {
+    padding-inline: 0.625rem;
+  }
+}
+@media (max-width: 23rem) {
+  .backups-heading :deep(h1) {
+    font-size: 1.25rem;
+  }
+  .create svg {
+    display: none;
+  }
+  .create {
+    padding-inline: 0.5rem;
+  }
+}
+</style>

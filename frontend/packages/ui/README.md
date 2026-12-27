@@ -67,27 +67,30 @@ For Tailwind CSS v4, use the following imports in the application stylesheet ins
 
 ## Component contracts
 
-| Component    | Public interface                                                                                                                                                                              |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| UiAppShell   | `#brand`, `#actions`, and main content. Includes a skip link.                                                                                                                                 |
-| UiPageHeader | `title` renders the page heading. Use `#actions` for page-level controls and the default slot for context.                                                                                    |
-| UiCard       | Optional `#header` and `#footer`. Set `flush` to remove body padding around tables.                                                                                                           |
-| UiButton     | `variant` accepts primary, outline, ghost, or danger. `size` accepts md, sm, or icon. Defaults to `type="button"`. `loading` disables clicks. Give every icon-only button an accessible name. |
-| UiBadge      | `tone` accepts neutral, info, success, warning, or danger. Optional `dot`. Include readable status text.                                                                                      |
-| UiField      | Requires `label`. The default slot exposes `id` and `describedby` to connect a custom control to its label and help.                                                                          |
-| UiInput      | `v-model` emits strings, or numbers for `type="number"`. Clearing a number emits `undefined`. Optional `#prefix`.                                                                             |
-| UiTextarea   | String `v-model`. Pass native attributes such as `rows` and `readonly`.                                                                                                                       |
-| UiSelect     | String `v-model`. Pass `options` as strings or `Choice` objects with `label`, `value`, and optional `disabled`. Empty selection emits `undefined`.                                            |
-| UiCheckbox   | Boolean `v-model`, `label`, optional `hint`, `hideLabel`, and `disabled`.                                                                                                                     |
-| UiTagsInput  | String-array `v-model`. Enter, comma, and blur commit a value. Supports [copying and pasting lists](#copying-and-pasting-tags).                                                               |
-| UiDialog     | Boolean `v-model`, required `title`, optional `description`, `size` sm/md/lg, `loading`, and `#footer`. Use `persistent` to block outside dismissal and Escape during a pending operation.    |
-| UiTabs       | String `v-model` matching an entry in `items: Choice[]`. Provide a `label` and slots named by value, or a default slot receiving `item`.                                                      |
-| UiToasts     | Pass a list of `ToastMessage` objects with stable `id`, `message`, optional `tone` and `duration` in milliseconds. Remove each item by ID on `@dismiss`.                                      |
-| UiProgress   | Optional accessible `label`. Omit `value` for indeterminate work or pass a percentage.                                                                                                        |
-| UiEmptyState | `title`, optional `description`, decorative `#icon`, and default slot for the next action.                                                                                                    |
-| UiDataTable  | Required `label`, `columns`, `rows`, and `rowKey`. Supports `query`, `loading`, `pageSize`, and a custom `#empty` state.                                                                      |
+| Component    | Public interface                                                                                                                                                                                   |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| UiAppShell   | `#brand`, `#actions`, and main content. Includes a skip link.                                                                                                                                      |
+| UiPageHeader | `title` renders the page heading. Use `#actions` for page-level controls and the default slot for context.                                                                                         |
+| UiCard       | Optional `#header` and `#footer`. Set `flush` to remove body padding around tables.                                                                                                                |
+| UiButton     | `variant` accepts primary, outline, ghost, or danger. `size` accepts md, sm, or icon. Defaults to `type="button"`. `loading` disables clicks. Give every icon-only button an accessible name.      |
+| UiBadge      | `tone` accepts neutral, info, success, warning, or danger. Optional `dot`. Include readable status text.                                                                                           |
+| UiField      | Requires `label`. The default slot exposes `id` and `describedby` to connect a custom control to its label and help.                                                                               |
+| UiHelp       | Provide a `label` for the button and brief, non-interactive content in the default slot. Use `showLabel` for a visible trigger label and `description` for a spoken version of structured content. |
+| UiInput      | `v-model` emits strings, or numbers for `type="number"`. Clearing a number emits `undefined`. Optional `#prefix`.                                                                                  |
+| UiTextarea   | String `v-model`. Pass native attributes such as `rows` and `readonly`.                                                                                                                            |
+| UiSelect     | String `v-model`. Pass `options` as strings or `Choice` objects with `label`, `value`, and optional `disabled`. Empty selection emits `undefined`.                                                 |
+| UiCheckbox   | Boolean `v-model`, `label`, optional `hint`, `hideLabel`, and `disabled`.                                                                                                                          |
+| UiTagsInput  | String-array `v-model`. Enter, comma, and blur commit a value. Supports [copying and pasting lists](#copying-and-pasting-tags). `@pending-change` reports whether there is uncommitted input.      |
+| UiDialog     | Boolean `v-model`, required `title`, optional `description`, `size` sm/md/lg, `loading`, `#icon`, `#title`, `#title-extra` and `#footer`. Use `persistent` to block outside dismissal and Escape.  |
+| UiTabs       | String `v-model`, `items: Choice[]`, `label`, and slots named by value or a default slot receiving `item`. Tab values in `keepMounted` retain state after the first visit.                         |
+| UiToasts     | Pass a list of `ToastMessage` objects with stable `id`, `message`, optional `tone` and `duration` in milliseconds. Remove each item by ID on `@dismiss`.                                           |
+| UiProgress   | Optional accessible `label`. Omit `value` for indeterminate work or pass a percentage.                                                                                                             |
+| UiEmptyState | `title`, optional `description`, decorative `#icon`, and default slot for the next action.                                                                                                         |
+| UiDataTable  | Required `label`, `columns`, `rows`, and `rowKey`. Supports `query`, `loading`, `pageSize`, and a custom `#empty` state.                                                                           |
 
 Always supply a label for form controls. `hideLabel` keeps the label accessible. Inputs, selects, and textareas support native HTML constraints such as `required`. A field's `error` message replaces its hint. Application code owns validation beyond native constraints.
+
+Use `hint` for essential instructions and `help` for an optional example or explanation on a visible field label. `UiField`, `UiInput`, `UiSelect`, `UiTextarea` and `UiTagsInput` support both. Hover over the help button, focus it with Tab or tap it to read the explanation. Escape dismisses the tooltip while keeping the surrounding dialog open.
 
 ## Copying and pasting tags
 
@@ -120,7 +123,11 @@ const columns: TableColumn<Team>[] = [
 
 Each column uses `row[key]` or its `value(row)` accessor for rendering, filtering, and sorting. A slot matching the column key receives `row` and `value`. Set `sortable: false` on action columns. Selection state belongs to the consuming app, which can add a checkbox column and apply domain-specific permissions.
 
+Use `#header-{key}` to replace a heading. It receives the current page’s `rows`, `sortKey`, `ascending`, and `setSort(key, ascending = true)` for custom sort controls. An empty key restores the initial order. Each header and cell has a matching `data-column` attribute. Listen for `@visible-rows` to keep selections on the current page. For filters applied outside the table, change `resetKey` to return to page one without losing the sort order or page size.
+
 For server pagination, provide `total` including zero and pass only the current page as `rows`. Listen for `@page-change` with `{ page, pageSize }`. The first request fires on mount with page 1. Convert to zero-based offsets at the API boundary if needed. The server owns filtering and sorting. The default page size is 25.
+
+For expandable rows, pass `isExpanded(row)` and use `#row-details="{ row }"`. The table renders the content across all columns below the corresponding row. Keep the expansion state in the parent and expose it with `aria-expanded` on the toggle.
 
 ## Contributing
 

@@ -1,4 +1,4 @@
-import { type Backup, BackupStatus, BackupType } from "@/models/api";
+import { ApiError, type Backup, BackupStatus, BackupStrategy, BackupType } from "@/models/api";
 import type { Tone } from "@company/ui";
 
 export const statusLabels: Record<BackupStatus, string> = {
@@ -30,6 +30,32 @@ export function isActive(backup: Backup) {
 
 export function sourceName(backup: Backup) {
   return backup.type === BackupType.BIG_QUERY ? backup.bigquery_options?.dataset : backup.gcs_options?.bucket;
+}
+
+export function backupSchedule(backup: Backup) {
+  if (!backup.strategy) return "—";
+  if (backup.strategy === BackupStrategy.MIRROR) return "Hourly";
+  const hours = backup.snapshot_options?.frequency_in_hours;
+  if (backup.strategy === BackupStrategy.ONESHOT || !hours) return "Once";
+  return hours === 1 ? "Hourly" : `Every ${hours} h`;
+}
+
+const dateTime = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "medium" });
+
+export function formatDays(value: number) {
+  return `${value} ${value === 1 ? "day" : "days"}`;
+}
+
+export function formatBackupTime(value?: string) {
+  if (!value) return "—";
+  const timestamp = Date.parse(value);
+  return Number.isNaN(timestamp) ? value : dateTime.format(timestamp);
+}
+
+export function backupError(error: unknown, fallback: string) {
+  if (!(error instanceof ApiError)) return fallback;
+  const reason = error.body?.error?.message;
+  return typeof reason === "string" && reason ? reason : `${fallback} (HTTP ${error.status})`;
 }
 
 export function cloudStorageLink(project = "", bucket = "") {

@@ -16,6 +16,11 @@ import type { FieldProps } from "./types";
 
 const props = defineProps<Omit<FieldProps, "required"> & { disabled?: boolean }>();
 const model = defineModel<string[]>();
+const emit = defineEmits<{ pendingChange: [pending: boolean] }>();
+
+function trackInput(event: Event) {
+  emit("pendingChange", !!(event.target as HTMLInputElement).value);
+}
 
 function pasteTags(event: ClipboardEvent) {
   if (props.disabled || !event.clipboardData) return;
@@ -57,6 +62,7 @@ async function copyAll() {
     :id="id"
     :label="label"
     :hide-label="hideLabel"
+    :help="help"
     :hint="hint"
     :error="error"
     v-slot="{ id: fieldId, describedby }"
@@ -67,16 +73,21 @@ async function copyAll() {
       :model-value="model ?? []"
       :disabled="disabled"
       @update:model-value="model = $event"
+      @add-tag="emit('pendingChange', false)"
       add-on-blur
     >
       <TagsInputItem v-for="tag in model" :key="tag" :value="tag" class="ui-tag">
         <TagsInputItemText />
-        <TagsInputItemDelete :aria-label="'Remove ' + tag"><X aria-hidden="true" /></TagsInputItemDelete>
+        <TagsInputItemDelete :aria-labelledby="undefined" :aria-label="`Remove ${tag} from ${label}`">
+          <X aria-hidden="true" />
+        </TagsInputItemDelete>
       </TagsInputItem>
       <TagsInputInput
         :aria-describedby="describedby"
         :aria-invalid="error ? true : undefined"
-        placeholder="Type or paste"
+        :placeholder="model?.length ? 'Add more…' : 'Type or paste'"
+        @input="trackInput"
+        @blur="emit('pendingChange', false)"
         @paste="pasteTags"
         @copy="copyTags"
       />

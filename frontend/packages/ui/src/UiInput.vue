@@ -22,6 +22,7 @@ function onInput(event: Event) {
     :id="id"
     :label="label"
     :hide-label="hideLabel"
+    :help="help"
     :hint="hint"
     :error="error"
     :required="required"
