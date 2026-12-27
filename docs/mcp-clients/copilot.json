@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "penelope": {
+      "type": "http",
+      "url": "https://penelope.example.org/mcp",
+      "headers": {
+        "Authorization": "Bearer ${PENELOPE_IAP_ID_TOKEN}"
+      },
+      "tools": ["list_backups", "get_backup", "get_backup_health", "list_recovery_points", "plan_recovery"]
+    }
+  }
+}

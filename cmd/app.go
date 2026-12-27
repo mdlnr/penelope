@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 
 	"github.com/golang/glog"
@@ -12,11 +13,14 @@ import (
 	"github.com/ottogroup/penelope/pkg/config"
 	"github.com/ottogroup/penelope/pkg/http/auth"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
+	"github.com/ottogroup/penelope/pkg/http/mcp"
 	"github.com/ottogroup/penelope/pkg/http/rest"
 	"github.com/ottogroup/penelope/pkg/http/server"
 	"github.com/ottogroup/penelope/pkg/processor"
 	"github.com/ottogroup/penelope/pkg/provider"
+	"github.com/ottogroup/penelope/pkg/repository"
 	"github.com/ottogroup/penelope/pkg/secret"
+	"github.com/ottogroup/penelope/pkg/service"
 	"github.com/ottogroup/penelope/pkg/tracing"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
@@ -84,7 +88,11 @@ func Run(args AppStartArguments) {
 
 	api.Register()
 
-	s := server.CreateServer(api)
+	handler, err := appHandler(api, tokenValidator, args)
+	if err != nil {
+		glog.Exitf("could not configure MCP: %s", err)
+	}
+	s := server.CreateServer(handler)
 
 	err = s.Run(nil)
 
@@ -92,6 +100,36 @@ func Run(args AppStartArguments) {
 		glog.Errorf("error could not start server: %s", err)
 		os.Exit(1)
 	}
+}
+
+// Mount MCP outside the REST router, whose CORS and request logging middleware
+// are intended for the UI. Do not initialize extra dependencies when disabled.
+func appHandler(api http.Handler, validator auth.TokenValidator, args AppStartArguments) (http.Handler, error) {
+	var endpoint http.Handler = http.NotFoundHandler()
+	if config.MCPEnabled.GetBoolOrDefault(false) {
+		if args.SecretProvider == nil {
+			return nil, fmt.Errorf("MCP requires the application's database credential provider")
+		}
+		if config.PgDebugQueriesEnv.GetBoolOrDefault(false) {
+			return nil, fmt.Errorf("disable %s before enabling MCP", config.PgDebugQueriesEnv)
+		}
+		storage, err := service.NewStorageService(context.Background(), args.SecretProvider)
+		if err != nil {
+			return nil, err
+		}
+		endpoint, err = mcp.NewHandler(config.MCPHost.GetOrDefault(""), config.MCPPreviews.GetBoolOrDefault(false),
+			validator, args.PrincipalProvider, repository.NewInspection(storage.DB()))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp" {
+			endpoint.ServeHTTP(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}), nil
 }
 
 func validateEnvironmentVariables() {

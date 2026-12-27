@@ -30,6 +30,10 @@ env_variables:
   PENELOPE_TRACING_METRICS_PREFIX: <PENELOPE_TRACING_METRICS_PREFIX>
   TOKEN_HEADER_KEY: <TOKEN_HEADER_KEY>
   COMPANY_DOMAINS: <COMPANY_DOMAINS>
+  # See docs/mcp-server-plan.md before enabling either feature behind IAP.
+  PENELOPE_MCP_ENABLED: 'false'
+  PENELOPE_MCP_HOST: '<IAP_PROTECTED_HOSTNAME>'
+  PENELOPE_MCP_PREVIEWS_ENABLED: 'false'
   CORS_ALLOWED_METHODS: 'POST, PATCH, GET'
   CORS_ALLOWED_ORIGIN: '*'
   CORS_ALLOWED_HEADERS: 'Accept, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization'

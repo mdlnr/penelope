@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.yaml.in/yaml/v4"
 )
+
+var ErrPrincipalNotFound = errors.New("principal not found")
 
 type PrincipalProvider interface {
 	GetPrincipalForEmail(ctxIn context.Context, email string) (*authmodel.Principal, error)
@@ -39,8 +42,11 @@ func (p *defaultUserProvider) GetPrincipalForEmail(ctxIn context.Context, email 
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultUserProvider).GetSinkGCPProjectID")
 	defer span.End()
 
-	bucketName := config.DefaultProviderBucketEnv.MustGet()
-	objectName := config.DefaultProviderPrincipalForUserPathEnv.MustGet()
+	bucketName := config.DefaultProviderBucketEnv.GetOrDefault("")
+	objectName := config.DefaultProviderPrincipalForUserPathEnv.GetOrDefault("")
+	if bucketName == "" || objectName == "" {
+		return nil, errors.New("principal provider location is missing")
+	}
 
 	var object []byte
 	var err error
@@ -69,6 +75,9 @@ func (p *defaultUserProvider) GetPrincipalForEmail(ctxIn context.Context, email 
 	userRoleBindings := make(map[string][]authmodel.ProjectRoleBinding)
 
 	for _, p := range principal {
+		if p == nil {
+			return nil, errors.New("empty principal entry")
+		}
 		eml := strings.ToLower(p.User.Email)
 		// Append all role bindings for this user
 		userRoleBindings[eml] = append(userRoleBindings[eml], p.RoleBindings...)
@@ -116,5 +125,5 @@ func (p *defaultUserProvider) GetPrincipalForEmail(ctxIn context.Context, email 
 		}, nil
 	}
 
-	return nil, fmt.Errorf("could not find user '%s' in provided path %s", email, config.DefaultProviderPrincipalForUserPathEnv.MustGet())
+	return nil, ErrPrincipalNotFound
 }
