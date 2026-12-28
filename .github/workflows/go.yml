@@ -20,15 +20,16 @@ jobs:
       POSTGRES_PORT: 5432
       POSTGRES_HOST: localhost
     services:
-      postgres:  
+      postgres:
         image: postgres:18.6
-        ports: 
+        ports:
           - 5432:5432
         env:
           POSTGRES_DB: backupdatabase
           POSTGRES_USER: backupuser
           POSTGRES_PASSWORD: backupuserpassword
           POSTGRES_PORT: 5432
+          TZ: Europe/Berlin
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -39,11 +40,31 @@ jobs:
       - name: Check out code into the Go module directory
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Flyway
-        run: wget -qO- https://download.red-gate.com/maven/release/com/redgate/flyway/flyway-commandline/13.15.0/flyway-commandline-13.15.0-linux-x64.tar.gz | tar xvz && sudo ln -s `pwd`/flyway-13.15.0/flyway /usr/local/bin
-      
-      - name: DB Migration
-        run: flyway migrate -url=jdbc:postgresql://$POSTGRES_HOST:$POSTGRES_PORT/$POSTGRES_DB -user=$POSTGRES_USER -password=$POSTGRES_PASSWORD -locations=filesystem:./resources/migrations
+      - name: Set up Node
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 26.15.1
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: |
+          package_manager=$(node -p "require('./package.json').packageManager")
+          npm install --global "$package_manager"
+          pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Check generated API client
+        working-directory: frontend
+        run: |
+          pnpm exec openapi --input ../resources/openapi.yaml --output "$RUNNER_TEMP/penelope-api" --client fetch
+          diff -ru src/models/api "$RUNNER_TEMP/penelope-api"
+
+      - name: Test and build frontend
+        working-directory: frontend
+        run: |
+          pnpm exec vue-tsc --noEmit
+          pnpm test
+          VITE_ENV=prod pnpm build
+          echo "PENELOPE_TEST_UI_DIR=$PWD/dist" >> "$GITHUB_ENV"
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -61,17 +82,18 @@ jobs:
         run: |
           set -o pipefail
           mkdir output
-          TZ=UTC go test -v -p 1 ./... | tee output/tmp-test-output.txt
+          TZ=UTC go test -mod=readonly -v -p 1 ./... | tee output/tmp-test-output.txt
 
       - name: Testing Report
-        if: always()
+        if: always() && hashFiles('output/tmp-test-output.txt') != ''
         run: ./.github/scripts/report.sh output/tmp-test-output.txt
 
       - name: Build
-        run: go build -v ./...
+        run: go build -mod=readonly -v ./...
 
-      - name: Static Folder Artifact
+      - name: Upload Vite bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: static-folder
-          path: static
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error

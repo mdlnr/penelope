@@ -46,8 +46,27 @@ type AppStartArguments struct {
 	TracerProvider trace.TracerProvider
 }
 
+func (args AppStartArguments) Validate() error {
+	switch {
+	case args.SourceGCPProjectProvider == nil:
+		return fmt.Errorf("SourceGCPProjectProvider is required")
+	case args.SinkGCPProjectProvider == nil:
+		return fmt.Errorf("SinkGCPProjectProvider is required")
+	case args.PrincipalProvider == nil:
+		return fmt.Errorf("PrincipalProvider is required")
+	case args.TargetPrincipalForProjectProvider == nil:
+		return fmt.Errorf("TargetPrincipalForProjectProvider is required")
+	case args.SecretProvider == nil:
+		return fmt.Errorf("SecretProvider is required")
+	}
+	return nil
+}
+
 // Run penelope app and starts rest api
 func Run(args AppStartArguments) {
+	if err := args.Validate(); err != nil {
+		glog.Exitf("invalid application configuration: %s", err)
+	}
 	glog.Infoln("Starting penelope...")
 
 	registerTracerProvider(args.TracerProvider)

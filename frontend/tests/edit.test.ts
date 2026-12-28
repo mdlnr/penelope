@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import BackupEditDialog from "@/components/BackupEditDialog.vue";
-import { BackupStrategy, BackupType, DefaultService } from "@/models/api";
+import { BackupStatus, BackupStrategy, BackupType, DefaultService } from "@/models/api";
 import { expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 
-it("updates the selected backup without changing its strategy or native snapshot settings", async () => {
+it.each([7, 0])("saves a native snapshot TTL of %i while preserving its strategy and schedule", async (days) => {
   vi.spyOn(DefaultService, "getSingleBackup").mockResolvedValue({
     id: "demo",
     type: BackupType.BIG_QUERY,
@@ -14,7 +14,9 @@ it("updates the selected backup without changing its strategy or native snapshot
     recovery_point_objective: 24,
     recovery_time_objective: 60,
   });
-  const patch = vi.spyOn(DefaultService, "patchBackups").mockResolvedValue({});
+  const patch = vi
+    .spyOn(DefaultService, "patchBackups")
+    .mockResolvedValue({ backup_id: "demo", status: BackupStatus.PREPARED });
   const updated = vi.fn();
   const app = createApp(BackupEditDialog, { id: "demo", onUpdated: updated });
   const root = document.createElement("div");
@@ -31,6 +33,9 @@ it("updates the selected backup without changing its strategy or native snapshot
     expect(document.querySelector("form")!.textContent).not.toMatch(/Strategy|Use native|Archive after/);
     const submit = document.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(submit.disabled).toBe(true);
+    const retention = field("Retention");
+    retention.value = String(days);
+    retention.dispatchEvent(new Event("input"));
     const description = field("Description");
     description.value = "Updated";
     description.dispatchEvent(new Event("input"));
@@ -43,7 +48,7 @@ it("updates the selected backup without changing its strategy or native snapshot
         backup_id: "demo",
         description: "Updated",
         snapshot_frequency_in_hours: 24,
-        snapshot_ttl: 7,
+        snapshot_ttl: days,
       }),
     );
     expect(patch.mock.calls[0][0]).not.toHaveProperty("strategy");

@@ -35,7 +35,7 @@ func (p *defaultGCPProjectProvider) GetSinkGCPProjectID(ctxIn context.Context, s
 	bucketName := config.DefaultProviderBucketEnv.MustGet()
 	objectName := config.DefaultProviderSinkForProjectPathEnv.MustGet()
 
-	object, err := p.client.ReadObject(ctx, bucketName, objectName)
+	object, err := readProviderFile(ctx, p.client, bucketName, objectName)
 	if err != nil {
 		return "", err
 	}

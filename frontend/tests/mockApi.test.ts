@@ -54,13 +54,13 @@ it("creates and edits a backup from the available project settings without shari
     status: BackupStatus.NOT_STARTED,
   });
   await DefaultService.patchBackups({
-    backup_id: created.id,
+    backup_id: created.id!,
     description: "Updated",
     mirror_ttl: 0,
     include_path: ["reports/"],
     archive_ttm: 30,
   });
-  await DefaultService.patchBackups({ backup_id: created.id, status: BackupStatus.PAUSED });
+  await DefaultService.patchBackups({ backup_id: created.id!, status: BackupStatus.PAUSED });
   expect((await DefaultService.getBackups(project)).backups).toMatchObject([
     {
       id: created.id,
@@ -83,7 +83,7 @@ it("preserves native snapshots and schedules trashcan cleanup on the selected ba
   const native = backups!.find((row) => row.bigquery_options?.use_native_table_snapshots)!;
   expect((await DefaultService.getDatasets(native.project!)).datasets).toContain(native.bigquery_options!.dataset);
   await DefaultService.patchBackups({
-    backup_id: native.id,
+    backup_id: native.id!,
     snapshot_ttl: 7,
     snapshot_frequency_in_hours: 6,
     table: ["orders"],
@@ -92,8 +92,12 @@ it("preserves native snapshots and schedules trashcan cleanup on the selected ba
   expect(edited.bigquery_options).toEqual({ ...native.bigquery_options, table: ["orders"] });
   expect(edited.snapshot_options).toMatchObject({ lifetime_in_days: 7, frequency_in_hours: 6 });
   expect(edited.target).toBeUndefined();
-  const storage = backups!.find((row) => row.gcs_options)!;
+  await expect(DefaultService.postTrashcansCleanUp(native.id!)).rejects.toMatchObject({ status: 400 });
+  const storage = (await DefaultService.getBackups()).backups!.find(
+    (row) => row.gcs_options && row.strategy === BackupStrategy.MIRROR,
+  )!;
   await DefaultService.postTrashcansCleanUp(storage.id!);
+  await expect(DefaultService.postTrashcansCleanUp(storage.id!)).rejects.toMatchObject({ status: 409 });
   expect((await DefaultService.getSingleBackup(storage.id!)).trashcan_cleanup_status).toBe(
     TrashcanCleanupStatus.SCHEDULED,
   );
@@ -127,7 +131,7 @@ it("previews only the most recent successful version of each table at the chosen
   await expect(actions("demo-1", "demo-3-job-1")).rejects.toMatchObject({ status: 400 });
   const native = await actions("demo-3");
   expect(native[0]).toContain("bq cp --restore");
-  expect(native[0]).toContain("snapshot_demo_3_job_1_inventory");
+  expect(native[0]).toContain("demo-recovery:bkp_inventory_demo_3.snapshot_demo_3_job_1_inventory");
   expect(native[0]).not.toContain("gs://");
   for (const command of [...commands, ...native]) {
     expect(command.split("\n").every((line) => line.startsWith("# "))).toBe(true);
@@ -159,4 +163,26 @@ it("does not apply an aborted write during simulated latency", async () => {
   controller.abort();
   await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   expect((await DefaultService.getSingleBackup("demo-1")).status).toBe(BackupStatus.RUNNING);
+});
+
+it("returns a PATCH receipt, handles the legacy frequency alias, and queues deletion", async () => {
+  vi.stubGlobal("fetch", createMockFetch());
+  const backup_id = "demo-1";
+  await expect(
+    DefaultService.patchBackups({ backup_id, snapshot_frequency: 6, snapshot_frequency_in_hours: 3 }),
+  ).rejects.toMatchObject({ status: 400 });
+  expect((await DefaultService.getSingleBackup(backup_id)).snapshot_options?.frequency_in_hours).toBe(24);
+  const receipt = await DefaultService.patchBackups({ backup_id, snapshot_frequency: 6 });
+  expect(receipt).toEqual({
+    backup_id,
+    status: BackupStatus.RUNNING,
+    updated: expect.any(String),
+    created: expect.any(String),
+  });
+  expect((await DefaultService.getSingleBackup(backup_id)).snapshot_options?.frequency_in_hours).toBe(6);
+  const queued = await DefaultService.patchBackups({ backup_id: "demo-6", status: BackupStatus.TO_DELETE });
+  expect(queued.status).toBe(BackupStatus.TO_DELETE);
+  await expect(DefaultService.patchBackups({ backup_id: "demo-6", description: "late" })).rejects.toMatchObject({
+    status: 400,
+  });
 });

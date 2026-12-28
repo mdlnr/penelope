@@ -36,7 +36,7 @@ func (d *DefaultSourceMetadataJobRepository) Add(ctxIn context.Context, sourceMe
 	_, span := otel.Tracer("").Start(ctxIn, "(*DefaultSourceMetadataJobRepository).Add")
 	defer span.End()
 
-	_, err := d.storageService.DB().Model(&SourceMetadataJob{
+	_, err := preparationDB(ctxIn, d.storageService).ModelContext(ctxIn, &SourceMetadataJob{
 		SourceMetadataID: sourceMetadataID,
 		JobId:            jobID,
 	}).Insert()

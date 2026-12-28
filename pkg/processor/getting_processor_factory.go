@@ -115,13 +115,9 @@ func (l gettingProcessor) Process(ctxIn context.Context, args *Argument[requesto
 		return requestobjects.BackupResponse{}, errors.Wrapf(err, "job repository GetStatisticsForBackupID failed  %s", request.BackupID)
 	}
 
-	sourceProject, err := l.sourceGCPProjectProvider.GetSourceGCPProject(ctx, backup.SourceProject)
-	if err != nil {
-		return requestobjects.BackupResponse{}, errors.Wrapf(err, "sourceGCPProjectProvider GetSourceGCPProject failed  %s", backup.SourceProject)
-	}
-
+	sourceProject := sourceProjectForDisplay(ctx, l.sourceGCPProjectProvider, backup)
 	res := mapBackupToResponse(backup, jobs, sourceProject)
 	res.JobsTotal = uint64(jobCount)
 	res.RecoverableJobsTotal = uint64(recoverableJobCount)
-	return res, err
+	return res, nil
 }

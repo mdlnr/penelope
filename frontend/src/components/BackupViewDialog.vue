@@ -7,9 +7,9 @@ import BackupRecovery from "@/components/BackupRecovery.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { useBackup } from "@/components/useBackup";
 import { backupDraft, createPayload } from "@/helpers/backupForm";
-import { backupError, isDeleted, sourceName } from "@/helpers/backups";
+import { backupError, canScheduleCleanup, isDeleted, isReadOnly, sourceName } from "@/helpers/backups";
 import { t } from "@/i18n";
-import { DefaultService, type Job } from "@/models/api";
+import { ApiError, DefaultService, type Job } from "@/models/api";
 import { UiButton, UiTabs } from "@company/ui";
 import { CircleCheck, Pencil } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
@@ -36,13 +36,13 @@ const confirmCleanup = ref(false);
 const cleaning = ref(false);
 const cleanupError = ref("");
 const cleanupRequested = ref(false);
-const editable = computed(() => backup.value && !isDeleted(backup.value));
+const editable = computed(() => backup.value && !isReadOnly(backup.value));
 const tabs = computed(() => {
   const items = [
     { label: t("dialog.detailsTab"), value: "details" },
     { label: t("dialog.jobsTab"), value: "jobs" },
   ];
-  if (editable.value) {
+  if (backup.value && !isDeleted(backup.value)) {
     items.push(
       { label: t("common.recovery"), value: "recovery" },
       { label: t("dialog.evaluationTab"), value: "evaluation" },
@@ -70,7 +70,7 @@ watch(confirmCleanup, () => (cleanupError.value = ""));
 
 async function cleanup() {
   const id = props.id;
-  if (!id || cleaning.value) return;
+  if (!id || backup.value?.id !== id || !canScheduleCleanup(backup.value) || cleaning.value) return;
   cleaning.value = true;
   cleanupError.value = "";
   try {
@@ -81,7 +81,13 @@ async function cleanup() {
       reload();
     }
   } catch (error) {
-    if (props.id === id) cleanupError.value = backupError(error, t("cleanup.error"));
+    if (props.id !== id) return;
+    if (error instanceof ApiError && error.status === 409) {
+      confirmCleanup.value = false;
+      reload();
+    } else {
+      cleanupError.value = backupError(error, t("cleanup.error"));
+    }
   } finally {
     cleaning.value = false;
   }

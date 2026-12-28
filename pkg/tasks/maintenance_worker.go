@@ -174,6 +174,9 @@ func (w *updateTableSnapshotExpirationDate) do(ctx context.Context, task *reposi
 	if err != nil {
 		return fmt.Errorf("could not get backup %s: %w", task.BackupID, err)
 	}
+	if b.Status == repository.ToDelete || b.Status == repository.BackupDeleted {
+		return nil
+	}
 	if b.Type != repository.BigQuery || !b.UseNativeTableSnapshots {
 		return fmt.Errorf("backup %s does not use native BigQuery table snapshots", task.BackupID)
 	}

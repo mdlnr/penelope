@@ -1,12 +1,8 @@
 package repository
 
 import (
-	"context"
-	"os"
 	"testing"
 
-	"github.com/ottogroup/penelope/pkg/service"
-	"github.com/ottogroup/penelope/pkg/service/sql"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -88,101 +84,9 @@ func TestDefaultSourceMetadataJobRepository_Add_UnknownSourceMetadata(t *testing
 	assert.Error(t, err)
 }
 
-func getTestConnectOptions() sql.ConnectOptions {
-	host := "127.0.0.1"
-	port := "5432"
-	database := "backupdatabase"
-	password := "backupuserpassword"
-	user := "backupuser"
-	debug := "false"
-
-	if os.Getenv("POSTGRES_PORT") != "" {
-		port = os.Getenv("POSTGRES_PORT")
-	}
-	if os.Getenv("POSTGRES_HOST") != "" {
-		host = os.Getenv("POSTGRES_HOST")
-	}
-	if os.Getenv("POSTGRES_DB") != "" {
-		database = os.Getenv("POSTGRES_DB")
-	}
-	if os.Getenv("POSTGRES_USER") != "" {
-		user = os.Getenv("POSTGRES_USER")
-	}
-	if os.Getenv("POSTGRES_PASSWORD") != "" {
-		password = os.Getenv("POSTGRES_PASSWORD")
-	}
-	if os.Getenv("POSTGRES_DEBUG_QUERIES") != "" {
-		debug = os.Getenv("POSTGRES_DEBUG_QUERIES")
-	}
-	return sql.ConnectOptions{
-		Host:         host,
-		Port:         port,
-		User:         user,
-		Password:     password,
-		Database:     database,
-		DebugQueries: debug,
-	}
-}
-
-func clearDatabase(client *service.Service) error {
-	if _, err := client.DB().Model(new(BackupMaintenanceTask)).Where("true").Delete(); err != nil {
-		return err
-	}
-	if _, err := client.DB().Model(new(SourceTrashcan)).Where("true").Delete(); err != nil {
-		return err
-	}
-	if _, err := client.DB().Model(new(SourceMetadata)).Where("true").Delete(); err != nil {
-		return err
-	}
-	if _, err := client.DB().Model(new(Job)).Where("true").Delete(); err != nil {
-		return err
-	}
-	if _, err := client.DB().Model(new(Backup)).Where("true").Delete(); err != nil {
-		return err
-	}
-	return nil
-}
-
-func setDatabase(client *service.Service, backups []Backup, jobs []Job, metadata []SourceMetadata, smjs []SourceMetadataJob) error {
-	for _, b := range backups {
-		if _, err := client.DB().Model(&b).Insert(); err != nil {
-			return err
-		}
-	}
-
-	for _, job := range jobs {
-		if _, err := client.DB().Model(&job).Insert(); err != nil {
-			return err
-		}
-	}
-
-	for _, data := range metadata {
-		if _, err := client.DB().Model(&data).Insert(); err != nil {
-			return err
-		}
-	}
-
-	for _, smj := range smjs {
-		if _, err := client.DB().Model(&smj).Insert(); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 func testAdd(t *testing.T, metadata []SourceMetadata, jobs []Job, sourceMetadataJob *SourceMetadataJob) error {
-	options := getTestConnectOptions()
-	ctx := context.Background()
-
-	storageService, err := service.NewStorageServiceWithConnectionOptions(ctx, options)
-
-	assert.NoError(t, err)
-
-	err = clearDatabase(storageService)
-	assert.NoError(t, err)
-
-	err = setDatabase(storageService, []Backup{}, jobs, metadata, []SourceMetadataJob{})
+	ctx, storageService := prepareTest(t)
+	err := setDatabase(storageService, []Backup{}, jobs, metadata, []SourceMetadataJob{})
 	assert.NoError(t, err)
 
 	repository := &DefaultSourceMetadataJobRepository{storageService: storageService}

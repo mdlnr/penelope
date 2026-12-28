@@ -9,6 +9,8 @@
 - [Requirements](#requirements)
 - [Getting Started](#getting-started)
   - [Migration](#migration)
+  - [Running Go tests](#running-go-tests)
+  - [Local Compose setup](#local-compose-setup)
   - [Configuration](#configuration)
 - [Deploy Basic Setup](#deploy-basic-setup)
   - [1. Step: Migration with Flyway](#1-step-migration-with-flyway)
@@ -33,6 +35,8 @@
     - [Backup](#backup)
     - [Storage Transfer Service Account](#storage-transfer-service-account)
 - [Backup settings](#backup-settings)
+  - [Schedules and updates](#schedules-and-updates)
+  - [Storage estimates](#storage-estimates)
   - [Backup Settings for Time To Life/Move (TTL/TTM)](#backup-settings-for-time-to-lifemove-ttlttm)
     - [Mirror TTL](#mirror-ttl)
     - [Snapshot TTL](#snapshot-ttl)
@@ -69,7 +73,7 @@ Penelope consists of three main components:
 
 # Requirements
 
-To try the [frontend with mock data](frontend/README.md#testing-penelope-with-mock-data), run `cd frontend`, `pnpm install --frozen-lockfile` and `pnpm serve:mock` with Node.js 26.15.1 LTS and pnpm. The following requirements apply to the backend.
+To try the [frontend with mock data](frontend/README.md#testing-penelope-with-mock-data), run `cd frontend`, `pnpm install --frozen-lockfile` and `pnpm serve:mock` with Node.js 26.15.1 LTS and the pnpm version pinned in `frontend/package.json`. The following requirements apply to the backend.
 
 * Go >= 1.27.5
 * PostgreSQL 15 or newer with [general availability in Cloud SQL](https://docs.cloud.google.com/sql/docs/postgres/db-versions). Compose and CI use PostgreSQL 18.6.
@@ -87,10 +91,10 @@ documentation for more details.
 This repository provides a starter kit to set up Penelope on your own. Penelope uses providers for different purposes,
 for example penelope needs a credential to connect with the configured database (see environment variables). You can
 use Penelopes basic secret provider, which uses a specific environment variable to provide a secret credential, or
-you can define a more advance provider, which for example fetches the credentials during runtime. Penelope needs four
-specific providers:
+you can supply a provider that fetches credentials at runtime. Penelope needs five providers.
 
 * `SecretProvider` - containing the method *GetSecret*, which provides the database password for given user.
+* `SourceGCPProjectProvider` supplies the availability class and owner of a source project.
 * `SinkGCPProjectProvider` - containing the method *GetSinkGCPProjectID*, which provides for a given GCP project id a
   specific cloud storage backup sink.
 * `TargetPrincipalForProjectProvider` - contains the method *GetTargetPrincipalForProject*, which provides a target
@@ -103,6 +107,17 @@ specific providers:
 Penelope uses a PostgreSQL database to store the backup state. You can find the migrations under the
 folder `resources/migrations/`.
 You can use [Flyway](https://flywaydb.org/) to run the migrations against your own PostgreSQL database.
+
+Before upgrading, run the migrations through `V1.1.1` and set `DEFAULT_GCP_SOURCE_PROJECT_PROVIDER_FILE_PATH`.
+Use [source-projects.yaml](resources/provider/source-projects.yaml) as an example. Deploy the application
+and [cron.yaml](cron.yaml) together. Drain older job dispatchers before starting the new ones so every
+worker uses the database claims.
+
+* `V1.1.0` lets native snapshot retention edits share one unfinished maintenance task. Edits made during
+  a running task request another pass after that worker finishes.
+* `V1.1.1` adds dispatch leases, retry generations and Storage Transfer operation names. Existing jobs
+  and active maintenance leases are preserved. Transfers started before the upgrade fall back to the
+  first matching operation started at or after the local job was created.
 
 Migration `V1.0.9` adds `backup_maintenance_tasks`: an identity BIGINT key, a backup foreign key,
 task name, JSONB parameters, and created/updated/finished audit timestamps. Updated timestamps are
@@ -129,7 +144,7 @@ or completed claim. Callers must inspect errors with `errors.Is`. Lease duration
 microsecond, and all lease decisions use the database clock. Workers must schedule heartbeats well
 before expiry.
 
-`pkg/tasks.NewMaintenanceWorker` accepts the repository, a worker ID, lease duration, heartbeat interval,
+`pkg/tasks.newMaintenanceWorker` accepts the repository, a worker ID, lease duration, heartbeat interval,
 and a map of task names to `MaintenanceTaskHandler` functions. `RunOnce` processes at most one task;
 `Run` drains available tasks sequentially until the queue is empty or an error occurs. The heartbeat
 interval must be less than half the lease duration and is also the timeout for repository calls.
@@ -138,9 +153,49 @@ context; handlers must honor cancellation and make external operations idempoten
 handlers with no cancellation or renewal error are finished. Failed or unknown tasks remain unfinished
 and become claimable after lease expiry; the worker stops on the first error instead of retrying in a loop.
 The `maintenance` task runs this worker with the `update_table_snapshot_expiration_date` handler.
-Enqueue it with the backup ID; it reads the backup's current retention and updates all tables in the
-generated destination dataset. Task parameters are not required for this handler. Updates are idempotent:
-expiration is anchored to table creation, not the retry time. A partial failure leaves the task unfinished.
+Changing a native snapshot TTL queues this task in the same transaction as the backup edit.
+The worker reads the current TTL and computes expiration from each table's creation time.
+A partial failure leaves the task unfinished.
+
+## Running Go tests
+
+The repository, REST, MCP and task tests each create a fresh database on a local PostgreSQL test server,
+apply the SQL migrations and drop that database when the package finishes. The test role needs
+`CREATEDB` and access to the `postgres` maintenance database. The default connection is
+`backupuser` with password `backupuserpassword` on `127.0.0.1:5432`.
+
+To select another test server, set `PENELOPE_TEST_POSTGRES_HOST`, `PENELOPE_TEST_POSTGRES_PORT`,
+`PENELOPE_TEST_POSTGRES_USER` and `PENELOPE_TEST_POSTGRES_PASSWORD` as needed. The test harness
+ignores application connection settings, including `POSTGRES_SOCKET`, and generates its own database name.
+
+```sh
+GOOGLE_APPLICATION_CREDENTIALS="$PWD/resources/credentials/fake-service-account.json" go test ./...
+```
+
+## Local Compose setup
+
+Build the web app from the repository root. Go serves the resulting `frontend/dist` directory on the same origin as `/api`.
+
+```sh
+(cd frontend && pnpm install --frozen-lockfile && pnpm build)
+```
+
+Set your project and impersonation account in [docker-compose.yaml](docker-compose.yaml).
+Provide development credentials at `resources/credentials/gsa-key.json`. Check the three
+[local provider files](resources/provider). The sample owner `test@example.com` can create backups
+from `test-penelope` into `test-penelope-backup`. Substitute your test projects before creating real backups.
+Local mode only changes where Penelope reads mappings. Backup operations still call Google Cloud.
+
+For an isolated development machine, the following command opts into the test user and skips IAP.
+Keep the port bound to loopback and leave both overrides unset for deployed services.
+
+```sh
+DEV_MODE=true SET_TEST_USER=test@example.com docker compose up
+```
+
+Open [the local app](http://localhost:8080). Select the source project and check its owner and
+availability class. Compose initializes an empty PostgreSQL database from `resources/migrations`.
+Upgrade existing databases separately using the migration instructions above.
 
 ## Configuration
 
@@ -154,10 +209,10 @@ settings. If you not provide required settings, penelope will not run.
 | `DEFAULT_PROVIDER_BUCKET`                             | required | Set the bucket for all providers                                                                                                    |
 | `DEFAULT_BACKUP_SINK_PROVIDER_FOR_PROJECT_FILE_PATH`  | required | Set the path to the `.yaml` file which contains the target backup project for `SinkGCPProjectProvider`.                             |
 | `DEFAULT_USER_PRINCIPAL_PROVIDER_FILE_PATH`           | required | Set the path to the `.yaml` file which contains the user principal for `PrincipalProvider`.                                         |
-| `DEFAULT_GCP_SOURCE_PROJECT_PROVIDER_FILE_PATH`       | required | Set the path to the `.yaml` file which contains the user principal for `PrincSourceGCPProjectProvideripalProvider`.                 |
+| `DEFAULT_GCP_SOURCE_PROJECT_PROVIDER_FILE_PATH`       | required | Set the path to the `.yaml` file with availability classes and owners for `SourceGCPProjectProvider`.                              |
 | `DEFAULT_PROVIDER_CACHE_TTL`                          | required | Set  time to life (TTL) for data stored in cache by defualt providers                                                               |
 | `DEFAULT_PROVIDER_IMPERSONATE_GOOGLE_SERVICE_ACCOUNT` | required | Set default impersonated google service account for `TargetPrincipalForProjectProvider`.                                            |
-| `DEV_MODE`                                            | required | Set Penelope to run locally in dev mode any skipping user authentification.                                                         |
+| `DEV_MODE` | optional | Skip IAP validation for local development only. Defaults to false. |
 | `APP_JWT_AUDIENCE`                                    | required | Set the expected audience value of the jwt token.                                                                                   |
 | `COMPANY_DOMAINS`                                     | required | Set the company domains for validating user email. Value can be a comma separated list.                                             |
 | `DEFAULT_BUCKET_STORAGE_CLASS`                        | required | Set the default storage class for backup sinks.                                                                                     |
@@ -171,7 +226,9 @@ settings. If you not provide required settings, penelope will not run.
 | `PENELOPE_MCP_ENABLED`                                | optional | Serve the read-only MCP tools on the existing app at `/mcp`. Defaults to `false`. |
 | `PENELOPE_MCP_HOST`                                   | optional | Exact IAP-protected hostname, required when MCP is enabled. |
 | `PENELOPE_MCP_PREVIEWS_ENABLED`                       | optional | Also expose recovery points and previews to authorized viewers and owners. Defaults to `false`. |
-| `PENELOPE_PORT`                                       | optional | Set port for localhost when running Penelope local.                                                                                 |
+| `PENELOPE_HOST` | optional | Set to `127.0.0.1` when running Go directly for local development. Leave unset inside Compose and App Engine. |
+| `PENELOPE_PORT` | optional | Override the platform `PORT`. The local default is 8080. |
+| `STATIC_FILES_PATH` | optional | Vite build directory. Defaults to `frontend/dist`. |
 | `PENELOPE_TRACING`                                    | optional | Set `true` to export traces to Google Cloud Trace via OpenTelemetry. Default is `false`.                                            |
 | `PENELOPE_TRACING_METRICS_PREFIX`                     | optional | Deprecated – no longer used after migration to OpenTelemetry Cloud Trace exporter. Kept for backwards compatibility.                |
 | `PENELOPE_USE_DEFAULT_HTTP_CLIENT`                    | optional | Switch to use default http request for testing by setting `true`. Default is `false`.                                               |
@@ -204,30 +261,23 @@ secure connection. In order to find out more about the proxy client see the
 
 ## 2. Step: Configuration of App Engine
 
-You are going to need a `app.yaml` file to deploy and configure your App Engine service.
-In this file you specify the go runtime version, url handlers and all environment variables to configure Penelope.
-This repository provides a default configuration template for your own App Engine. Replace the brackets and feel
-free to change the values, but be carefully with the handlers.
+Fill in the placeholders in [app.yaml](app.yaml). Keep the [Go runtime](https://docs.cloud.google.com/appengine/docs/standard/lifecycle/support-schedule)
+aligned with `go.mod`. The [App Engine handler](https://docs.cloud.google.com/appengine/docs/standard/reference/app-yaml)
+forwards HTTPS requests to Go, which serves the API, Vite assets and client-side routes including `/login`.
 
-```yaml
-# app.yaml
-runtime: go127
-service: default
-handlers:
-  - url: /
-    static_files: static/ui/index.html
-    upload: static/ui/index.html
-  # ...
+Build from the repository root before deploying. CI also publishes the bundle as `frontend-dist`.
+If using the artifact, extract its contents into `frontend/dist`. The [upload rules](.gcloudignore)
+include the bundle and exclude local credentials, provider mappings and dependencies.
+Check the [upload list](https://docs.cloud.google.com/sdk/gcloud/reference/topic/gcloudignore)
+with `gcloud meta list-files-for-upload` before deploying.
 
-env_variables:
-  GCP_PROJECT_ID: <GCP_PROJECT_ID>
-  PENELOPE_PORT: <PENELOPE_PORT>
-  POSTGRES_SOCKET: /cloudsql/<GCP_PROJECT>:<REGION>:<DB_INSTANCE>/.s.PGSQL.5432
-  POSTGRES_USER: <POSTGRES_USER>
-  POSTGRES_DB: <POSTGRES_DB>
-  POSTGRES_PASSWORD: <POSTGRES_PASSWORD>
-  # ...
+```sh
+(cd frontend && pnpm install --frozen-lockfile && VITE_ENV=prod pnpm build)
+PENELOPE_TEST_UI_DIR="$PWD/frontend/dist" GOOGLE_APPLICATION_CREDENTIALS="$PWD/resources/credentials/fake-service-account.json" go test -count=1 -run TestFrontendHistoryAndViteAssets ./pkg/http/rest
 ```
+
+The smoke test uses the PostgreSQL test server described above. It loads the HTML and checks the
+referenced JavaScript, CSS and icon through the application router.
 
 ## 3. Step: Penelope Deployment
 
@@ -242,12 +292,12 @@ gcloud app deploy app.yaml
 
 ## 4. Step: Configuration of Cron-Jobs
 
-Congratulations. If you configured your application correctly, you successfully deployed Penelope to
-App Engine. But you're not done yet. There are still tasks, which need to be triggered. These Penelope tasks are
-responsible for
-making backups, cleanups of expired sinks and so on. This repository provides a basic cron job configuration as well for
-all
-tasks. There are no changes required.
+Before enabling cron, open `/` and `/login` on the deployed version. Verify that the JavaScript and CSS
+requests return 200 with the expected content types and the authenticated API lists backups.
+
+Deploy [cron.yaml](cron.yaml) to enable preparation, dispatch, polling and cleanup. The
+`maintenance` task runs every ten minutes. The daily `reconcile` task retries incomplete destination
+setup and applies saved retention settings.
 
 ```yaml
 # cron.yaml
@@ -290,7 +340,8 @@ import (
 func main() {
 	// Create all your providers here ...
 
-	appStartArguments := app.AppStartArguments{
+	appStartArguments := cmd.AppStartArguments{
+		SourceGCPProjectProvider:          sourceGCPProjectProvider,
 		PrincipalProvider:                 principalProvider,
 		SinkGCPProjectProvider:            sinkGCPProjectProvider,
 		TargetPrincipalForProjectProvider: targetPrincipalForProjectProvider,
@@ -477,9 +528,8 @@ type ProjectRoleBinding struct {
 
 #### Default
 
-Now let's have a look at the default implementation. The default is very similar to the `SinkGCPProjectProvider`. It
-also needs the path to a `.yaml` file. Therefore `DEFAULT_USER_PRINCIPAL_PROVIDER_FILE_PATH` needs to be set.
-The content can look like this.
+Set `DEFAULT_USER_PRINCIPAL_PROVIDER_FILE_PATH` to the user and role binding YAML path inside
+`DEFAULT_PROVIDER_BUCKET`. With `IS_PROVIDER_LOCAL=true`, the bucket is a local directory.
 
 ```yaml
 - user:
@@ -500,11 +550,7 @@ The content can look like this.
 
 ## Source Project Provider
 
-source project orincipal is used to retrieve additioanl information about the source project.
-The `SourceGCPProjectProvider`
-represents the interface for this provider. It contains only one method, which returns the `SourceGCPProject` for a
-given
-project id.
+`SourceGCPProjectProvider` returns the availability class and data owner of a source project.
 
 ```go
 package provider
@@ -520,9 +566,8 @@ type SourceGCPProjectProvider interface {
 
 #### Default
 
-Now let's have a look at the default implementation. The default is very similar to the `SinkGCPProjectProvider`. It
-also needs the path to a `.yaml` file. Therefore `DEFAULT_BACKUP_SINK_PROVIDER_FOR_PROJECT_FILE_PATH` needs to be set.
-The content can look like this.
+Set `DEFAULT_GCP_SOURCE_PROJECT_PROVIDER_FILE_PATH` to the source-project YAML path inside
+`DEFAULT_PROVIDER_BUCKET`. With `IS_PROVIDER_LOCAL=true`, the bucket is a local directory.
 
 ```yaml
 - project: local-account
@@ -532,35 +577,39 @@ The content can look like this.
 
 # Internal Data Model and Backup Mechanics
 
-Penelope tracks backup configuration specified by the user as well as the backups current success state in the `backups`
-table. Each backup definition lets Penelope schedule, execute and track (aka orchestrate) jobs in GCP. Depending on the
-backup source a job is either implemented as
+Each definition in `backups` owns its jobs in `jobs`. A successful creation returns HTTP 201 and the
+backup ID. If destination setup fails, the saved definition stays in `Provisioning` until reconciliation
+finishes setup. Use the returned ID to check progress. Only `NotStarted` and `Prepared` backups can
+launch jobs. A missing source leaves recovery available. After restoring the source, resume the backup
+or request deletion.
 
-- a StorageTransferJob, if the backup source is CloudStorage
-- a BigQueryExtractJob, if the backup source is BigQuery
+PATCH only changes supplied fields. Use an empty list to clear a selection, zero days to disable
+retention or archiving, and `snapshot_frequency_in_hours` to change a recurring snapshot schedule.
+A status-only request leaves selections and retention unchanged. Deletion enters `ToDelete` and
+waits for running jobs. Cleanup sets `BackupDeleted` after removing the destination data.
 
-Penelope keeps track of jobs in the `jobs` table. A fk relation to the corresponding backup indentifies which backup
-definition lead to a certain job.
+Each one-shot prepares once. It remains active while work is queued, running or awaiting a quota retry.
+`Finished` means every job succeeded. `Incomplete` means some jobs succeeded and others failed.
+`Failed` means there were no successful jobs.
 
-Both db entities - `backups` and `jobs` - have a `status` field representing the current state they are in. The `status`
-field different [Penelope tasks](pkg/tasks/tasks_multiplexer.go) operate on it and trigger a state chang in the model.
-State changes of `backups` are well-defined in the [processor.go](pkg/processor/processor.go).
-
-Since a StorageTransferJob is handled by GCP, it runs asynchronously. Penelope checks job statuses in regular intervals
-when the task `CheckJobsStatus` is invoked. It monitors StorageTransferJobs and corresponding TransferOperations. The
-following diagram shows how the job status is assessed.
+Dispatchers claim work for 15 minutes. A retry uses the same BigQuery job ID unless a confirmed quota
+failure requires a new attempt. For Cloud Storage, Penelope saves the exact transfer operation name.
+A reused transfer job's older success cannot complete the new run.
 
 ```mermaid
 flowchart LR
-    Start["GetJobs(Scheduled || Pending)"] --> A[ListOperations]
-    A --> B{Any Runs?}
-    B --> |Yes| C{Any Run not done?}
-    B --> |No| SPen[Pending]
-    C --> |No| SDone[FinishedOk]
-    C --> |Yes| D{Any of them failed?}
-    D --> |Yes| SFail[FinishedError]
-    D--> |No| SPen
+    Start[Poll transfer operation] --> A{Result available?}
+    A --> |No| Pending
+    A --> |Yes| B{Failed, aborted or failed objects?}
+    B --> |Yes| FinishedError
+    B --> |No| C{Done and successful?}
+    C --> |Yes| FinishedOk
+    C --> |No| Pending
 ```
+
+BigQuery recovery selects the latest live successful export for each source at the requested time.
+A mirror deletion ends that source's history until it is exported again. If recovery is partial,
+the response includes a warning alongside the available commands.
 
 # Role and rights concept
 
@@ -708,17 +757,48 @@ Google's managed service account need following permission in the target (backup
 
 # Backup settings
 
-There are two types of backups supported by Penelope:
+Penelope supports Cloud Storage and BigQuery backups.
 
-* Cloud Storage
-* BigQuery
-  each of them will be described in the following sections.
+## Schedules and updates
+
+Preparation records the UTC hour when the run started. A mirror prepared at 10:00:20 is due
+again at 11:00:00. A recurring snapshot uses its configured interval in hours. A zero interval
+means a one-shot snapshot. PostgreSQL connections use UTC for job age and retention comparisons.
+
+Send `backup_id` and the fields to change in `PATCH /api/backups`. Use `snapshot_frequency_in_hours`
+for the interval. The legacy alias `snapshot_frequency` is accepted, and conflicting values
+return HTTP 400. The [update response](resources/openapi.yaml) contains the ID, status and
+available audit timestamps. Read the backup by ID for its complete configuration.
+
+## Storage estimates
+
+The estimate covers twelve 30-day periods at the current source size. For example, a single
+1 GiB snapshot retained for 45 days incurs 30 days of storage in month one and 15 in month two.
+Recurring snapshots add a full copy at each interval. Mirrors assume a stable source with a
+single copy replaced when it expires. BigQuery estimates follow the selected tables and
+exclusions. Cloud Storage estimates use the whole source bucket, even with path filters.
+
+The estimate uses the [Cloud Billing catalog](https://docs.cloud.google.com/billing/docs/reference/rest/v1/services.skus/list)
+in EUR. It includes replication for multi-region and dual-region writes, and prorates storage
+and early deletion using [class minimums](https://docs.cloud.google.com/storage/docs/storage-classes)
+and [lifecycle transitions](https://docs.cloud.google.com/storage/docs/lifecycle). It excludes
+network transfers, operations, soft delete, changes in source size, discounts and taxes.
+
+Penelope retains both selected regions and translates them into the
+[bucket placement](https://docs.cloud.google.com/storage/docs/locations) at creation. The
+`REGIONAL` option uses standard storage for multi-region and dual-region buckets. Some pairs
+have [dedicated rates](https://cloud.google.com/storage/pricing). A native BigQuery snapshot
+or a pair with no matching SKU mapping returns an empty `costs` array with an `unavailable_reason`.
 
 ## Backup Settings for Time To Life/Move (TTL/TTM)
 
 There are three settings that affect stored backup data:
 
 ### Mirror TTL
+
+With TTL set to zero, BigQuery keeps the latest successful export of each live table or partition.
+Older revisions can be removed after four weeks if a successful successor exists. A confirmed
+deletion starts a four-week recovery period. A positive mirror TTL also applies to the latest copy.
 
 * Deletes objects in the backup bucket that are older than the configured TTL.
 * added to meet regulatory requirements for data retention limitations in some industries
@@ -756,9 +836,15 @@ Source of the backup is a Cloud Storage Bucket. Backups are performed using GCP'
 
 ### Trashcan for Cloud Storage
 
-This feature is used when the backup strategy is set to "**Mirroring**".
+Cloud Storage mirrors move deleted source objects into a separate prefix in the destination
+bucket. The normal recovery period is four weeks. A later deletion at the same path can
+replace the previous trashcan copy.
 
-In the target bucket a "trashcan" folder is created. When a data object is deleted in the source bucket, then the object is moved to the "trashcan" folder in the backup bucket. When in the source project same file with the same path is re-created then existing file in the trashcan is replaced. The object remains in the trashcan for a fours weeks - after the retention period the object is permanently deleted from the trashcan.
+**Emptying the trashcan removes those recovery copies early.** Only source project owners can
+schedule this operation. A second request while cleanup is scheduled or in progress returns
+HTTP 409. The hourly worker claims the request, excludes concurrent trashcan moves and clears
+tracking records after a successful sweep. A failed cleanup can be scheduled again. The worker
+marks abandoned runs as failed on the next scan after one hour.
 
 ### Cloud Storage limitations
 
@@ -799,9 +885,11 @@ table directly in BigQuery - no data is exported to Cloud Storage, and **no GCS 
 backup.
 
 * Only supported for `Strategy=Snapshot` backups (including Oneshot); rejected at creation time for `Strategy=Mirror`.
-* The snapshot dataset uses the **same name** as the source dataset, created if needed in the target (backup)
-  project and the source dataset's location.
-* Each snapshot table is named `<table>_snapshot_<jobID>`, one snapshot table per source table.
+* The snapshot dataset is named `bkp_<sourceDataset>_<backupID>` in the target project and uses the source dataset's location.
+  Compliance cannot guarantee 200 km of separation for native snapshots. Review write access
+  on the BigQuery dataset separately because the bucket policy check only covers Cloud Storage.
+* Each table is named `snapshot_<jobID>_<table>`. Hyphens in both IDs become underscores. For example, backup
+  `backup-1` and job `job-1` for `sales.orders` use `bkp_sales_backup_1.snapshot_job_1_orders`.
 * The configured **Snapshot TTL** (`SnapshotOptions.LifetimeInDays`) is applied as the snapshot table's native
   expiration when the REST API snapshot copy job is submitted (`DestinationExpirationTime` = submission time
   + Snapshot TTL). A TTL of `0` omits this field; reconciliation clears any inherited expiration.
@@ -811,9 +899,9 @@ backup.
   **each table's creation time + Snapshot TTL**; views and external tables are excluded.
   Existing partition expiration is cleared for regular tables and clones while preserving their partitioning
   configuration. Snapshot partitioning is immutable and is not modified; only snapshot table expiration is patched.
-  Reconciliation does not extend retention. Changing the TTL updates existing tables on the next reconciliation.
+  Reconciliation does not extend retention. Changing the TTL queues maintenance for existing tables.
   A TTL of `0` removes table expiration. Setting an expiration in the past can immediately delete the snapshot.
-* Deleting the backup immediately deletes the snapshot table data (there is no trashcan support, same as the
-  existing BigQuery Oneshot/Snapshot behavior).
+* Deleting the backup queues removal of its snapshot tables. Native snapshots have no trashcan.
+  A failed deletion keeps the backup in `ToDelete` for another cleanup attempt.
 * Because there is no GCS sink bucket, Storage class/region/secondary region/Archive Transition settings do not
   apply and are ignored for backups using this option.

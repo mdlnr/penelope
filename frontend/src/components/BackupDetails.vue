@@ -2,19 +2,24 @@
 import BackupSummary from "@/components/BackupSummary.vue";
 import {
   bigqueryLink,
+  canScheduleCleanup,
   cloudStorageLink,
   formatBackupTime,
-  isDeleted,
+  nativeDatasetName,
   projectLink,
   sourceName,
+  supportsTrashcan,
 } from "@/helpers/backups";
 import { t } from "@/i18n";
 import { type Backup, BackupType, TrashcanCleanupStatus } from "@/models/api";
+import { usePrincipalStore } from "@/stores";
 import { UiButton } from "@company/ui";
 import { ArrowUpRight, Database, HardDrive, Trash2 } from "@lucide/vue";
 import { computed } from "vue";
 
 const props = defineProps<{ backup: Backup }>();
+const principal = usePrincipalStore();
+const dataset = computed(() => nativeDatasetName(props.backup));
 const isQuery = computed(() => props.backup.type === BackupType.BIG_QUERY);
 const native = computed(() => props.backup.bigquery_options?.use_native_table_snapshots);
 const source = computed(() => sourceName(props.backup));
@@ -34,17 +39,14 @@ const lists = computed(() =>
         excludedPrefixes: props.backup.gcs_options?.exclude_prefixes,
       },
 );
-const cleanupLabels = computed<Record<string, string>>(() => ({
+const cleanupLabels = computed<Record<TrashcanCleanupStatus, string>>(() => ({
   [TrashcanCleanupStatus.NOOP]: t("cleanup.none"),
   [TrashcanCleanupStatus.ERROR]: t("cleanup.failed"),
   [TrashcanCleanupStatus.SCHEDULED]: t("cleanup.scheduled"),
-  InProgress: t("cleanup.working"),
+  [TrashcanCleanupStatus.IN_PROGRESS]: t("cleanup.working"),
 }));
 const canClean = computed(
-  () =>
-    !isDeleted(props.backup) &&
-    (props.backup.trashcan_cleanup_status === TrashcanCleanupStatus.NOOP ||
-      props.backup.trashcan_cleanup_status === TrashcanCleanupStatus.ERROR),
+  () => canScheduleCleanup(props.backup) && principal.principal.ownsProject(props.backup.project),
 );
 defineEmits<{ cleanup: [] }>();
 </script>
@@ -123,17 +125,19 @@ defineEmits<{ cleanup: [] }>();
           <template v-if="native">
             <dt>{{ t("details.storage") }}</dt>
             <dd>{{ t("details.native") }}</dd>
+            <dt>{{ t("details.region") }}</dt>
+            <dd>{{ t("details.sourceLocation") }}</dd>
             <dt>{{ t("details.dataset") }}</dt>
             <dd>
               <a
-                v-if="backup.sink_project && source"
-                :href="bigqueryLink(backup.sink_project, source)"
+                v-if="backup.sink_project && dataset"
+                :href="bigqueryLink(backup.sink_project, dataset)"
                 target="_blank"
                 rel="noopener"
               >
-                {{ source }}<ArrowUpRight aria-hidden="true" />
+                {{ dataset }}<ArrowUpRight aria-hidden="true" />
               </a>
-              <template v-else>{{ source || "—" }}</template>
+              <template v-else>{{ dataset || "—" }}</template>
             </dd>
           </template>
           <template v-else>
@@ -188,13 +192,13 @@ defineEmits<{ cleanup: [] }>();
     </dl>
 
     <section
-      v-if="!native && backup.sink"
+      v-if="supportsTrashcan(backup)"
       class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3"
     >
       <div class="min-w-0">
         <h3>{{ t("cleanup.title") }}</h3>
         <p class="text-muted-foreground">
-          {{ cleanupLabels[backup.trashcan_cleanup_status ?? ""] ?? t("cleanup.unknown") }}
+          {{ backup.trashcan_cleanup_status ? cleanupLabels[backup.trashcan_cleanup_status] : t("cleanup.unknown") }}
         </p>
         <p v-if="backup.trashcan_cleanup_status === TrashcanCleanupStatus.ERROR" class="text-destructive">
           {{ backup.trashcan_cleanup_error_message }}

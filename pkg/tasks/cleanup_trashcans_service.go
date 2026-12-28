@@ -2,102 +2,115 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
+
 	"github.com/golang/glog"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/repository"
 	"github.com/ottogroup/penelope/pkg/secret"
 	"github.com/ottogroup/penelope/pkg/service/gcs"
 	"go.opentelemetry.io/otel"
-	"strings"
-	"time"
 )
 
-func newCleanupTrashcansService(ctxIn context.Context, tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialsProvider secret.SecretProvider) (*cleanupTrashcansService, error) {
-	ctx, span := otel.Tracer("").Start(ctxIn, "newPrepareBackupJobsService")
-	defer span.End()
+// Bound a manual sweep to one cron interval. A crashed worker must not block
+// the normal trashcan sync or destination deletion indefinitely.
+const trashcanCleanupTimeout = time.Hour
 
-	backupRepository, err := repository.NewBackupRepository(ctx, credentialsProvider)
+func newCleanupTrashcansService(ctx context.Context, tokens impersonate.TargetPrincipalForProjectProvider, credentials secret.SecretProvider) (*cleanupTrashcansService, error) {
+	backups, err := repository.NewBackupRepository(ctx, credentials)
 	if err != nil {
 		return nil, err
 	}
-
-	return &cleanupTrashcansService{tokenSourceProvider: tokenSourceProvider, backupRepository: backupRepository}, nil
+	return &cleanupTrashcansService{
+		backupRepository: backups,
+		newClient: func(ctx context.Context, project string) (gcs.CloudStorageClient, error) {
+			return gcs.NewCloudStorageClient(ctx, tokens, project)
+		},
+	}, nil
 }
 
 type cleanupTrashcansService struct {
-	tokenSourceProvider impersonate.TargetPrincipalForProjectProvider
-	backupRepository    repository.BackupRepository
+	backupRepository repository.BackupRepository
+	newClient        func(context.Context, string) (gcs.CloudStorageClient, error)
 }
 
 func (s *cleanupTrashcansService) Run(ctxIn context.Context) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupTrashcansService).Run")
 	defer span.End()
 
-	backups, err := s.backupRepository.GetBackupsByCleanupTrashcanStatus(ctx, repository.ScheduledTrashcanCleanupStatus)
+	running, err := s.backupRepository.GetBackupsByCleanupTrashcanStatus(ctx, repository.InProgressCleanupTrashcanCleanupStatus)
 	if err != nil {
-		glog.Errorf("could not get list of backups scheduled to cleanup trashcan: %s", err)
+		glog.Errorf("list running trashcan cleanups: %s", err)
+	}
+	for _, b := range running {
+		started := b.TrashcanCleanup.StartRunningTimestamp
+		if time.Since(started) > trashcanCleanupTimeout {
+			// The timestamp prevents an old scan from finishing a new claim.
+			s.finish(ctx, b.ID, started, errors.New("trashcan cleanup timed out"))
+		}
 	}
 
+	backups, err := s.backupRepository.GetBackupsByCleanupTrashcanStatus(ctx, repository.ScheduledTrashcanCleanupStatus)
+	if err != nil {
+		glog.Errorf("list scheduled trashcan cleanups: %s", err)
+		return
+	}
 	for _, backup := range backups {
-		gcsClient, err := gcs.NewCloudStorageClient(ctx, s.tokenSourceProvider, backup.TargetProject)
-		if err != nil {
-			glog.Errorf("could not create new CloudStorageClient: %s", err)
+		if ctx.Err() != nil {
 			return
 		}
-		defer gcsClient.Close(ctx)
-
-		err = s.backupRepository.MarkTrashcanCleanup(ctx, backup.ID, repository.TrashcanCleanup{
+		if !backup.SupportsTrashcan() {
+			continue
+		}
+		started := time.Now().UTC().Truncate(time.Microsecond)
+		err := s.backupRepository.MarkTrashcanCleanup(ctx, backup.ID, repository.TrashcanCleanup{
 			Status:                repository.InProgressCleanupTrashcanCleanupStatus,
-			StartRunningTimestamp: time.Now(),
+			StartRunningTimestamp: started,
 		})
 		if err != nil {
-			return
-		}
-
-		trashcanPath := backup.GetTrashcanPath()
-		if strings.EqualFold(trashcanPath, "") {
-			errMsg := fmt.Sprintf("trashcan path is empty for backup with id %s", backup.ID)
-			glog.Errorf(errMsg)
-			err = s.backupRepository.MarkTrashcanCleanup(ctx, backup.ID, repository.TrashcanCleanup{
-				Status:       repository.ErrorCleanupTrashcanCleanupStatus,
-				ErrorMessage: errMsg,
-			})
-			if err != nil {
-				glog.Errorf("could not mark trashcan cleanup status to %s: %s", repository.ErrorCleanupTrashcanCleanupStatus, err)
+			if !errors.Is(err, repository.ErrTrashcanCleanupConflict) {
+				glog.Errorf("claim trashcan cleanup for %s: %s", backup.ID, err)
 			}
-			return
+			continue
 		}
+		work, cancel := context.WithDeadline(ctx, started.Add(trashcanCleanupTimeout))
+		err = s.sweep(work, backup)
+		cancel()
+		s.finish(ctx, backup.ID, started, err)
+	}
+}
 
-		err = gcsClient.DeleteObjectWithPrefix(ctx, backup.Sink, trashcanPath)
-		if err != nil {
-			errMsg := fmt.Sprintf("could not delete objects in trashcan for backup with id %s: %s", backup.ID, err)
-			glog.Errorf(errMsg)
-			err = s.backupRepository.MarkTrashcanCleanup(ctx, backup.ID, repository.TrashcanCleanup{
-				Status:       repository.ErrorCleanupTrashcanCleanupStatus,
-				ErrorMessage: errMsg,
-			})
-			if err != nil {
-				glog.Errorf("could not mark trashcan cleanup status to %s: %s", repository.ErrorCleanupTrashcanCleanupStatus, err)
-			}
-			return
-		}
+func (s *cleanupTrashcansService) sweep(ctx context.Context, b *repository.Backup) error {
+	client, err := s.newClient(ctx, b.TargetProject)
+	if err != nil {
+		return fmt.Errorf("create storage client: %w", err)
+	}
+	defer client.Close(ctx)
+	prefix := b.GetTrashcanPath() + "/"
+	if err := client.DeleteObjectWithPrefix(ctx, b.Sink, prefix); err != nil {
+		return fmt.Errorf("delete trashcan objects: %w", err)
+	}
+	if err := client.CreateObject(ctx, b.Sink, prefix+"THIS_TRASHCAN_CONTAINS_DELETED_OBJECTS_FROM_SOURCE", ""); err != nil {
+		return fmt.Errorf("create trashcan marker: %w", err)
+	}
+	return nil
+}
 
-		err = gcsClient.CreateObject(ctx, backup.Sink, fmt.Sprintf("%s/THIS_TRASHCAN_CONTAINS_DELETED_OBJECTS_FROM_SOURCE", trashcanPath), "")
-		if err != nil {
-			glog.Errorf("could not create THIS_TRASHCAN_CONTAINS_DELETED_OBJECTS_FROM_SOURCE object in trashcan: %s", err)
-			return
-		}
-
-		err = s.backupRepository.MarkTrashcanCleanup(ctx, backup.ID, repository.TrashcanCleanup{
-			Status:        repository.NoopCleanupTrashcanCleanupStatus,
-			LastScheduled: time.Now(),
-		})
-		if err != nil {
-			glog.Errorf("could not mark trashcan cleanup status to %s: %s", repository.NoopCleanupTrashcanCleanupStatus, err)
-			return
-		}
-
-		glog.Infof("trashcan cleanup for backup completed: %s", backup.ID)
+func (s *cleanupTrashcansService) finish(ctx context.Context, id string, started time.Time, failure error) {
+	result := repository.TrashcanCleanup{Status: repository.NoopCleanupTrashcanCleanupStatus, StartRunningTimestamp: started}
+	if failure != nil {
+		glog.Errorf("trashcan cleanup for %s failed: %s", id, failure)
+		result.Status = repository.ErrorCleanupTrashcanCleanupStatus
+		result.ErrorMessage = failure.Error()
+	}
+	// Record a retryable failure even when the caller cancelled the sweep.
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := s.backupRepository.MarkTrashcanCleanup(finish, id, result); err != nil {
+		glog.Errorf("finish trashcan cleanup for %s: %s", id, err)
+	} else if failure == nil {
+		glog.Infof("trashcan cleanup for backup completed: %s", id)
 	}
 }

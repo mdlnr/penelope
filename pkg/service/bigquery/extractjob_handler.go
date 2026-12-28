@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	bq "cloud.google.com/go/bigquery"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/repository"
 	"go.opentelemetry.io/otel"
@@ -34,13 +35,27 @@ func NewExtractJobHandler(ctxIn context.Context, tokenSourceProvider impersonate
 }
 
 // CreateAvroJob start a BigQuery job that export data in AVRO format
-func (e *ExtractJobHandler) CreateAvroJob(ctxIn context.Context, dataset, table, sinkURI string) (repository.ExtractJobID, error) {
+func (e *ExtractJobHandler) CreateAvroJob(ctxIn context.Context, dataset, table, sinkURI, jobID string) (repository.ExtractJobID, error) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*ExtractJobHandler).CreateAvroJob")
 	defer span.End()
 
 	extractor := e.bq.ExtractTableToGcsAsAvro(ctx, dataset, table, sinkURI)
 
+	extractor.JobID = jobID
 	job, err := extractor.Run(ctx)
+	if duplicateJob(err) && jobID != "" {
+		// Once the insert has conflicted, a lookup error is not a rejection
+		// of the original job. Keep the conflict retryable until it is visible.
+		metadata, lookupErr := e.bq.GetDatasetDetails(ctx, extractor.Src.ProjectID, dataset)
+		if lookupErr != nil {
+			return "", fmt.Errorf("%w (could not locate existing job %s: %v)", err, jobID, lookupErr)
+		}
+		id := repository.NewExtractJobIDWithLocation(jobID, metadata.Location)
+		if _, lookupErr := e.bq.GetExtractJobStatus(ctx, id); lookupErr != nil {
+			return "", fmt.Errorf("%w (could not verify existing job %s: %v)", err, id, lookupErr)
+		}
+		return id, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -54,6 +69,7 @@ type SnapshotTable struct {
 }
 
 type CreateTableSnapshotJobRequest struct {
+	JobID          string
 	Source         SnapshotTable
 	Target         SnapshotTable
 	LifetimeInDays uint
@@ -77,15 +93,17 @@ func (e *ExtractJobHandler) GetStatusOfJob(ctxIn context.Context, extractJobID r
 		return StateUnspecified, err
 	}
 
-	if jobStatus.Err() != nil {
-		// handle non Quota Errors
-		for _, jobError := range jobStatus.Errors {
-			if jobError.Reason != "quotaExceeded" {
-				return Failed, jobStatus.Err()
-			}
+	if jobStatus == nil {
+		return StateUnspecified, fmt.Errorf("job %s has no status", extractJobID)
+	}
+	if err := jobStatus.Err(); err != nil {
+		// errorResult is authoritative. The optional errors array may be
+		// empty even when a job was denied or otherwise failed.
+		var result *bq.Error
+		if errors.As(err, &result) && result.Reason == "quotaExceeded" {
+			return FailedQuotaExceeded, err
 		}
-		// handle Quota Errors
-		return FailedQuotaExceeded, jobStatus.Err()
+		return Failed, err
 	}
 
 	return toJobState(jobStatus.State), nil
@@ -119,4 +137,9 @@ func (e *ExtractJobHandler) DeleteTable(ctx context.Context, project, dataset, t
 	}
 
 	return err
+}
+
+func duplicateJob(err error) bool {
+	var apiErr *googleapi.Error
+	return errors.As(err, &apiErr) && apiErr.Code == http.StatusConflict
 }

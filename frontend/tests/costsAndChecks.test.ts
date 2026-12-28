@@ -2,6 +2,7 @@
 import BackupViewDialog from "@/components/BackupViewDialog.vue";
 import { createMockFetch } from "@/mocks/api";
 import { DefaultService } from "@/models/api";
+import { createPinia } from "pinia";
 import { afterEach, expect, it, vi } from "vitest";
 import { type App, createApp, nextTick } from "vue";
 
@@ -25,7 +26,7 @@ async function open(id = "demo-1", scenario?: string) {
   vi.stubGlobal("fetch", createMockFetch({ scenario }));
   document.body.append(root);
   app = createApp(BackupViewDialog, { id });
-  app.mount(root);
+  app.use(createPinia()).mount(root);
   await vi.waitFor(() => expect(action("Costs & checks")).toBeTruthy());
   await tab("Costs & checks");
 }
@@ -73,16 +74,16 @@ it("switches between a monthly chart and all twelve amounts without another requ
   const calculate = vi.spyOn(DefaultService, "postBackupsCalculate");
   await open("demo-2");
   await vi.waitFor(() => expect(action("Show monthly table")).toBeTruthy());
-  expect(dialog().textContent).toContain("Month 12 storage");
-  expect(dialog().textContent).toContain("€22.85");
+  expect(dialog().textContent).toContain("Storage over 12 months");
+  expect(dialog().textContent).toContain("€7.20");
   expect(dialog().textContent).toContain("100 GiB");
   expect(checkFilter()).toBeNull();
   action("Show monthly table").click();
   await nextTick();
   const prices = () => dialog().querySelectorAll("table[aria-label='Monthly storage estimates'] td");
   expect(prices()).toHaveLength(12);
-  expect(prices()[0].textContent).toBe("€8.00");
-  expect(prices()[11].textContent).toBe("€22.85");
+  expect(prices()[0].textContent).toBe("€0.60");
+  expect(prices()[11].textContent).toBe("€0.60");
   await tab("Jobs");
   await tab("Costs & checks");
   expect(prices()).toHaveLength(12);
@@ -97,7 +98,7 @@ it("keeps a successful estimate visible when checks fail and retries only the ch
   const check = vi.spyOn(DefaultService, "postBackupsCompliance");
   await open("demo-1", "checks-error");
   await vi.waitFor(() => expect(action("Retry checks")).toBeTruthy());
-  expect(dialog().textContent).toContain("€18.00");
+  expect(dialog().textContent).toContain("€207.30");
   expect(dialog().textContent).toContain("Could not check backup compliance.");
   expect(dialog().textContent).toContain("Simulated policy service outage.");
   expect(dialog().textContent).not.toContain("0 of 0");
@@ -113,7 +114,8 @@ it("shows checks without calling the storage estimator for native snapshots, inc
   const calculate = vi.spyOn(DefaultService, "postBackupsCalculate");
   const check = vi.spyOn(DefaultService, "postBackupsCompliance");
   await open("demo-3");
-  await vi.waitFor(() => expect(rows()).toHaveLength(5));
+  await vi.waitFor(() => expect(rows()).toHaveLength(6));
+  expect(rows()[0].textContent).toContain("Native snapshots use the source dataset location.");
   expect(dialog().textContent).toContain("does not cover native BigQuery snapshots");
   expect(dialog().textContent).not.toContain("€0.00");
   action("Refresh checks").click();
@@ -124,7 +126,7 @@ it("shows checks without calling the storage estimator for native snapshots, inc
 it("distinguishes empty responses, a zero-cost source and a check without a verdict", async () => {
   vi.spyOn(DefaultService, "postBackupsCalculate")
     .mockResolvedValueOnce({ costs: [] })
-    .mockResolvedValueOnce({ costs: [{ period: 30, cost: 0, currency: "EUR", size_in_bytes: 0 }] });
+    .mockResolvedValueOnce({ costs: [{ period: 1, cost: 0, currency: "EUR", size_in_bytes: 0 }] });
   vi.spyOn(DefaultService, "postBackupsCompliance")
     .mockResolvedValueOnce({})
     .mockResolvedValueOnce({ checks: [{ description: "No verdict" }, { description: "Encryption", passed: true }] });

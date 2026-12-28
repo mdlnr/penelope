@@ -14,16 +14,15 @@ import (
 	"strings"
 )
 
-type TaskRunHandler struct {
-	tokenSourceProvider impersonate.TargetPrincipalForProjectProvider
-	credentialsProvider secret.SecretProvider
+type TaskRunHandler func(task string)
+
+func NewTaskRunHandler(tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialsProvider secret.SecretProvider) TaskRunHandler {
+	return func(task string) {
+		go tasks.RunTask(task, tokenSourceProvider, credentialsProvider)
+	}
 }
 
-func NewTaskRunHandler(tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialsProvider secret.SecretProvider) *TaskRunHandler {
-	return &TaskRunHandler{tokenSourceProvider, credentialsProvider}
-}
-
-func (g *TaskRunHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (run TaskRunHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, span := otel.Tracer("").Start(r.Context(), "TaskRunHandler.ServeHTTP")
 	defer span.End()
 
@@ -35,7 +34,7 @@ func (g *TaskRunHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if task, exist := mux.Vars(r)["task"]; exist {
-		go tasks.RunTask(task, g.tokenSourceProvider, g.credentialsProvider)
+		run(task)
 		w.WriteHeader(http.StatusCreated)
 		return
 	}

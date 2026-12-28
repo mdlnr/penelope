@@ -39,8 +39,8 @@ func TestDeleting_WithNonExistingBackup(t *testing.T) {
 	body := requestobjects.UpdateRequest{
 		BackupID:               "NonExistingBackupID",
 		Status:                 repository.ToDelete.String(),
-		RecoveryPointObjective: 23,
-		RecoveryTimeObjective:  23,
+		RecoveryPointObjective: new(23),
+		RecoveryTimeObjective:  new(23),
 	}
 	resp, _ := patch(t, s, buildBackupRequestPath(), body)
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
@@ -84,8 +84,8 @@ func TestDeleting_WithScheduledBackup(t *testing.T) {
 	body := requestobjects.UpdateRequest{
 		BackupID:               deletingBackupID,
 		Status:                 repository.ToDelete.String(),
-		RecoveryPointObjective: 23,
-		RecoveryTimeObjective:  23,
+		RecoveryPointObjective: new(23),
+		RecoveryTimeObjective:  new(23),
 	}
 	resp, _ := patch(t, s, buildBackupRequestPath(), body)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
@@ -128,15 +128,15 @@ func TestDeleting_WithNotScheduledBackup(t *testing.T) {
 	body := requestobjects.UpdateRequest{
 		BackupID:               deletingBackupID,
 		Status:                 repository.ToDelete.String(),
-		RecoveryPointObjective: 23,
-		RecoveryTimeObjective:  23,
+		RecoveryPointObjective: new(23),
+		RecoveryTimeObjective:  new(23),
 	}
 	resp, _ := patch(t, s, buildBackupRequestPath(), body)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 	backup, err = backupRepository.GetBackup(ctx, deletingBackupID)
 	require.NoError(t, err, "GetBackup with id %s should be found", deletingBackupID)
-	assert.Equalf(t, repository.BackupDeleted, backup.Status, "GetBackup with id %s should be in state %s", deletingBackupID, repository.ToDelete)
+	assert.Equalf(t, repository.ToDelete, backup.Status, "GetBackup with id %s should be in state %s", deletingBackupID, repository.ToDelete)
 }
 
 func deletingBackup() *repository.Backup {

@@ -3,9 +3,7 @@ package processor
 import (
 	"context"
 	"fmt"
-	"math"
 
-	"github.com/ottogroup/penelope/pkg/config"
 	"github.com/ottogroup/penelope/pkg/http/auth"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/provider"
@@ -17,8 +15,6 @@ import (
 	"github.com/pkg/errors"
 	"go.opentelemetry.io/otel"
 )
-
-const oneGigiByteInBytes = 1073741824
 
 type CalculatingProcessorFactory interface {
 	CreateProcessor(ctxIn context.Context) (Operation[requestobjects.CalculateRequest, requestobjects.CalculatedResponse], error)
@@ -64,6 +60,22 @@ func (c *calculatingProcessor) Process(ctxIn context.Context, args *Argument[req
 		return requestobjects.CalculatedResponse{}, fmt.Errorf("%s is not allowed for user %q on project %q", requestobjects.Calculating.String(), args.Principal.User.Email, request.Project)
 	}
 
+	if request.BigQueryOptions.UseNativeTableSnapshots {
+		return requestobjects.CalculatedResponse{
+			Costs:             []*requestobjects.Cost{},
+			UnavailableReason: "Cost estimates are unavailable for native BigQuery snapshots.",
+		}, nil
+	}
+	if target := request.TargetOptions; target.DualRegion != "" {
+		for _, sku := range storageSKUs(target, forecastStorageClass(target)) {
+			if sku.StorageSKU == "" {
+				return requestobjects.CalculatedResponse{
+					Costs:             []*requestobjects.Cost{},
+					UnavailableReason: "Cost estimates are unavailable for this dual-region combination.",
+				}, nil
+			}
+		}
+	}
 	sourceProject := request.Project
 	targetProject, err := c.backupProvider.GetSinkGCPProjectID(ctx, sourceProject)
 	if err != nil {
@@ -121,6 +133,7 @@ func (c *calculatingProcessor) newCloudStorageCalculator(ctxIn context.Context, 
 	}
 	billingClient, err := billing.NewCloudBillingClient(ctx)
 	if err != nil {
+		storageClient.Close(ctx)
 		return nil, errors.Wrap(err, "NewCloudBillingClient failed")
 	}
 	CloudStorageCalculator := cloudStorageCalculator{baseCalculator: baseCalculator{billingClient: billingClient}, storageClient: storageClient}
@@ -173,119 +186,31 @@ func (c *bigQueryCalculator) getTotalStorageSize(ctxIn context.Context, request 
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*bigQueryCalculator).getTotalStorageSize")
 	defer span.End()
 
-	if 0 < len(request.BigQueryOptions.Table) {
-		for _, tableName := range request.BigQueryOptions.Table {
-			table, err := c.bigQueryClient.GetTable(ctx, request.Project, request.BigQueryOptions.Dataset, tableName)
-			if err != nil {
-				return 0, errors.Wrap(err, fmt.Sprintf("GetTable failed for project %s and dataset %s and tableName %s", request.Project, request.BigQueryOptions.Dataset, tableName))
-			}
-			if table == nil {
-				return 0, errors.New(fmt.Sprintf("table not exist %s for project %s and dataset %s", tableName, request.Project, request.BigQueryOptions.Dataset))
-			}
+	opts := request.BigQueryOptions
+	if len(opts.Table) == 0 {
+		tables, err := selectedDatasetTables(ctx, c.bigQueryClient, request.Project, opts.Dataset, opts.ExcludedTables)
+		if err != nil {
+			return 0, err
+		}
+		for _, table := range tables {
 			totalSize += table.SizeInBytes
 		}
-	} else {
-		datasetSize, err := c.calculateBigQueryDatasetSize(ctx, request.Project, request.BigQueryOptions.Dataset)
-		if err != nil {
-			return 0, errors.Wrap(err, fmt.Sprintf("calculateBigQueryDatasetSize failed for project %s and dataset %s", request.Project, request.BigQueryOptions.Dataset))
+		return totalSize, nil
+	}
+	seen := make(map[string]bool)
+	for _, name := range opts.Table {
+		if seen[name] {
+			continue
 		}
-		totalSize += datasetSize
+		seen[name] = true
+		table, err := c.bigQueryClient.GetTable(ctx, request.Project, opts.Dataset, name)
+		if err != nil {
+			return 0, fmt.Errorf("get table %s.%s.%s: %w", request.Project, opts.Dataset, name, err)
+		}
+		if table == nil {
+			return 0, fmt.Errorf("no metadata for %s.%s.%s", request.Project, opts.Dataset, name)
+		}
+		totalSize += table.SizeInBytes
 	}
 	return totalSize, nil
-}
-
-func (c *bigQueryCalculator) calculateBigQueryDatasetSize(ctxIn context.Context, project string, dataset string) (datasetSize float64, err error) {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*bigQueryCalculator).calculateBigQueryDatasetSize")
-	defer span.End()
-
-	tables, err := c.bigQueryClient.GetTablesInDataset(ctx, project, dataset)
-	if err != nil {
-		return 0, errors.Wrap(err, fmt.Sprintf("GetTablesInDataset failed for project %s and dataset %s.", project, dataset))
-	}
-	for _, table := range tables {
-		datasetSize += table.SizeInBytes
-	}
-	return datasetSize, nil
-}
-
-func (c *baseCalculator) calculateCosts(request *requestobjects.CalculateRequest, storageSizeInBytes float64) (costs []*requestobjects.Cost, err error) {
-	storageClass := request.TargetOptions.StorageClass
-	if storageClass == "" {
-		storageClass = config.DefaultBucketStorageClass.MustGet()
-	}
-	var storageCosts []StorageConfiguration
-	if request.TargetOptions.DualRegion == "" {
-		storageCosts = append(storageCosts, getStorageCost(storageClass, request.TargetOptions.Region, false))
-	} else {
-		storageCosts = append(storageCosts,
-			getStorageCost(storageClass, request.TargetOptions.Region, true),
-			getStorageCost(storageClass, request.TargetOptions.DualRegion, true),
-		)
-	}
-
-	var (
-		minTTL                     int64
-		storagePricePerGBMonth     float64
-		earlyDeletePricePerGBMonth float64
-		writeCostsPerGB            float64
-		frequencyPerMonth          float64
-		periods                    []int64
-	)
-	for _, cost := range storageCosts {
-		if cost.StorageSKU != "" {
-			price, err := c.billingClient.PricePerMonth(cost.StorageSKU)
-			if err != nil {
-				return costs, errors.Wrap(err, "pricePerMonth failed")
-			}
-			storagePricePerGBMonth += price
-		}
-		if cost.EarlyDeleteSKU != "" {
-			price, err := c.billingClient.PricePerMonth(cost.EarlyDeleteSKU)
-			if err != nil {
-				return costs, errors.Wrap(err, "pricePerMonth failed")
-			}
-			earlyDeletePricePerGBMonth += price
-		}
-		if cost.MinTTL > minTTL {
-			minTTL = cost.MinTTL
-		}
-	}
-
-	if request.TargetOptions.DualRegion != "" || request.TargetOptions.Region == "eu" {
-		writeCostsPerGB, err = c.billingClient.PricePerGB("CB83-3C2D-160D") // cost for write with replication per GB
-	}
-
-	if repository.Snapshot.EqualTo(request.Strategy) && request.SnapshotOptions.LifetimeInDays != 0 {
-		periods = append(periods, int64(request.SnapshotOptions.LifetimeInDays))
-	} else {
-		periods = append(periods, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}...)
-	}
-	frequencyPerMonth = 1.0
-	averageGregorianDaysInMonth := 365.2425 / 12
-	if repository.Snapshot.EqualTo(request.Strategy) && 0 < request.SnapshotOptions.FrequencyInHours {
-		frequencyPerMonth = 24 * averageGregorianDaysInMonth / float64(request.SnapshotOptions.FrequencyInHours)
-	}
-
-	var costFraction float64
-	for _, period := range periods {
-		costFraction = 0
-		storageCost := requestobjects.Cost{
-			Cost:        0.0,
-			Currency:    "EUR",
-			Name:        "Storage",
-			Period:      period,
-			SizeInBytes: int64(storageSizeInBytes),
-		}
-		if period < minTTL {
-			costFraction += storagePricePerGBMonth * math.Max(float64(period), float64(minTTL))
-			costFraction += earlyDeletePricePerGBMonth * float64(minTTL-period)
-		} else {
-			costFraction += storagePricePerGBMonth * float64(period)
-		}
-
-		storageCost.Cost = costFraction*storageSizeInBytes/oneGigiByteInBytes*frequencyPerMonth + writeCostsPerGB*storageSizeInBytes/oneGigiByteInBytes
-
-		costs = append(costs, &storageCost)
-	}
-	return costs, err
 }

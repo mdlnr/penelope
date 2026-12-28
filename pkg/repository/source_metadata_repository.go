@@ -3,9 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
-	"time"
 
-	"github.com/go-pg/pg/v10"
 	"github.com/ottogroup/penelope/pkg/secret"
 	"github.com/ottogroup/penelope/pkg/service"
 	"go.opentelemetry.io/otel"
@@ -39,69 +37,63 @@ func (b *defaultSourceMetadataRepository) Add(ctxIn context.Context, sourceMetad
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultSourceMetadataRepository).Add")
 	defer span.End()
 
-	err := b.storageService.DB().RunInTransaction(ctx, func(tx *pg.Tx) error {
-		for _, sm := range sourceMetadata {
-			_, err := b.storageService.DB().Model(sm).Insert()
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-
+	if len(sourceMetadata) == 0 {
+		return sourceMetadata, nil
+	}
+	// A single multi-row INSERT is atomic even outside a preparation.
+	_, err := preparationDB(ctx, b.storageService).ModelContext(ctx, &sourceMetadata).Returning("*").Insert()
 	return sourceMetadata, err
 }
 
-// GetLastByBackupID get the latest created source metadata for backup
+// GetLastByBackupID picks one revision per source, including delete markers.
+// An unlinked or failed export must be retried even when its checksum is unchanged.
 func (b *defaultSourceMetadataRepository) GetLastByBackupID(ctxIn context.Context, backupID string) ([]*SourceMetadata, error) {
-	_, span := otel.Tracer("").Start(ctxIn, "(*defaultSourceMetadataRepository).GetLastByBackupID")
+	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultSourceMetadataRepository).GetLastByBackupID")
 	defer span.End()
-
-	var sourceMetadata []*SourceMetadata
-	db := b.storageService.DB()
-	subselect := db.Model().
-		Table("source_metadata").
-		Column("*").
-		ColumnExpr("rank() over (partition by source order by audit_created_timestamp desc) as inner_rank").
-		Where("backup_id = ?", backupID)
-
-	err := db.Model().TableExpr("(?) AS s", subselect).
-		Column(
-			"id",
-			"backup_id",
-			"source",
-			"source_checksum",
-			"operation",
-			"audit_created_timestamp",
-			"audit_deleted_timestamp",
-			"last_modified_time",
-		).
-		Where("inner_rank = 1").
-		Select(&sourceMetadata)
-
-	return sourceMetadata, err
+	var rows []struct {
+		SourceMetadata
+		Retry bool
+	}
+	_, err := preparationDB(ctx, b.storageService).QueryContext(ctx, &rows, `
+ SELECT latest.*, (latest.operation <> ? AND latest.audit_deleted_timestamp IS NULL
+                     AND (j.id IS NULL OR j.audit_deleted_timestamp IS NOT NULL OR j.status IN (?, ?, ?))) AS retry
+ FROM (
+      SELECT DISTINCT ON (source) * FROM source_metadata
+      WHERE backup_id = ?
+      ORDER BY source, audit_created_timestamp DESC, id DESC
+ ) AS latest
+ LEFT JOIN source_metadata_jobs AS link ON link.source_metadata_id = latest.id
+ LEFT JOIN jobs AS j ON j.id = link.job_id AND j.backup_id = latest.backup_id AND j.source = latest.source`, Delete, Error, FinishedError, JobDeleted, backupID)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]*SourceMetadata, len(rows))
+	for i := range rows {
+		rows[i].NeedsExport = rows[i].Retry
+		result[i] = &rows[i].SourceMetadata
+	}
+	return result, nil
 }
 
-// MarkDeleted
-func (b *defaultSourceMetadataRepository) MarkDeleted(ctxIn context.Context, id int) error {
-	_, span := otel.Tracer("").Start(ctxIn, "(*defaultSourceMetadataRepository).MarkDeleted")
+// MarkDeleted retires the revision and its linked export in one statement.
+// A failed write must leave both visible for the next cleanup attempt.
+func (b *defaultSourceMetadataRepository) MarkDeleted(ctx context.Context, id int) error {
+	ctx, span := otel.Tracer("").Start(ctx, "(*defaultSourceMetadataRepository).MarkDeleted")
 	defer span.End()
 
-	sourceMetadata := &SourceMetadata{
-		ID:               id,
-		DeletedTimestamp: time.Now(),
-	}
-
-	_, err := b.storageService.DB().Model(sourceMetadata).
-		Column("audit_deleted_timestamp").
-		WherePK().
-		Where("audit_deleted_timestamp IS NULL").
-		Update()
-
+	_, err := b.storageService.DB().ExecContext(ctx, `
+		WITH retired AS (
+			UPDATE source_metadata SET audit_deleted_timestamp = NOW()
+			WHERE id = ? AND audit_deleted_timestamp IS NULL
+			RETURNING id, backup_id, source
+		)
+		UPDATE jobs j SET status = ?, audit_updated_timestamp = NOW(), audit_deleted_timestamp = NOW()
+		FROM retired r JOIN source_metadata_jobs link ON link.source_metadata_id = r.id
+		WHERE j.id = link.job_id AND j.backup_id = r.backup_id AND j.source = r.source
+		  AND j.status = ? AND j.audit_deleted_timestamp IS NULL
+	`, id, JobDeleted, FinishedOk)
 	if err != nil {
-		logQueryError("MarkDeleted", err)
-		return fmt.Errorf("error during executing updating backup statemant: %s", err)
+		return fmt.Errorf("retiring mirror revision %d: %w", id, err)
 	}
-
 	return nil
 }

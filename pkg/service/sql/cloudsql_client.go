@@ -1,12 +1,13 @@
 package sql
 
 import (
+	"context"
 	"fmt"
-	"github.com/go-pg/pg/extra/pgdebug"
-	"github.com/go-pg/pg/v10"
-
 	"strconv"
 	"sync"
+
+	"github.com/go-pg/pg/extra/pgdebug"
+	"github.com/go-pg/pg/v10"
 )
 
 var instance CloudSQLClient
@@ -36,6 +37,12 @@ func (co *ConnectOptions) toPgOptions() *pg.Options {
 		User:     co.User,
 		Password: co.Password,
 		Database: co.Database,
+		// go-pg stores UTC values in our timestamp-without-time-zone columns.
+		// Use the same clock for PostgreSQL defaults and retention comparisons.
+		OnConnect: func(ctx context.Context, conn *pg.Conn) error {
+			_, err := conn.ExecContext(ctx, "SET TIME ZONE 'UTC'")
+			return err
+		},
 	}
 }
 

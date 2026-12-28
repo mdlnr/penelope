@@ -89,7 +89,7 @@
     "view": "Details anzeigen",
     "viewFor": "Details zu „{name}“ anzeigen",
     "editFor": "Backup „{name}“ bearbeiten",
-    "readOnly": "Gelöschte Backups sind schreibgeschützt",
+    "readOnly": "Gelöschte oder zur Löschung vorgemerkte Backups sind schreibgeschützt",
     "native": "Nativer Snapshot",
     "hourly": "Stündlich",
     "once": "Einmalig",
@@ -106,7 +106,10 @@
     "Paused": "Pausiert",
     "ToDelete": "Zur Löschung",
     "BackupDeleted": "Gelöscht",
-    "BackupSourceDeleted": "Quelle gelöscht"
+    "BackupSourceDeleted": "Quelle gelöscht",
+    "Provisioning": "Ziel wird eingerichtet",
+    "Failed": "Fehlgeschlagen",
+    "Incomplete": "Unvollständig"
   },
   "selection": {
     "actions": "Aktionen für ausgewählte Backups",
@@ -114,10 +117,8 @@
     "selected": "{count} ausgewählt",
     "keep": "Ausgewählte Backups nach Status eingrenzen",
     "one": "Status auswählen",
-    "choose": "Für Sammelaktionen einen Status auswählen.",
+    "choose": "Wähle einen Status, um eine Gruppe zu pausieren oder fortzusetzen.",
     "delete": "{count} Backup löschen? | {count} Backups löschen?",
-    "immediate": "Dieses Backup wurde noch nicht gestartet und wird sofort gelöscht. | Diese Backups wurden noch nicht gestartet und werden sofort gelöscht.",
-    "mixed": "Noch nicht gestartete Backups werden sofort gelöscht. Die übrigen werden zum Löschen vorgemerkt.",
     "marked": "Dieses Backup wird zum Löschen vorgemerkt. | Diese Backups werden zum Löschen vorgemerkt.",
     "deletion": "Löschung für {subject} angefordert",
     "paused": "{subject} pausiert",
@@ -157,7 +158,8 @@
     "info": "Backup-Informationen",
     "detailsTab": "Details",
     "jobsTab": "Jobs",
-    "evaluationTab": "Kosten & Prüfungen"
+    "evaluationTab": "Kosten & Prüfungen",
+    "provisioning": "Sicherung gespeichert. Die Einrichtung des Ziels wird automatisch erneut versucht."
   },
   "details": {
     "tables": "Tabellen",
@@ -176,7 +178,8 @@
     "disabled": "Deaktiviert",
     "updated": "Aktualisiert",
     "scheduled": "Zuletzt geplant",
-    "lastScheduled": "Zuletzt geplant am {date}"
+    "lastScheduled": "Zuletzt geplant am {date}",
+    "sourceLocation": "Gleicher Standort wie das Quell-Dataset"
   },
   "cleanup": {
     "title": "Papierkorb leeren",
@@ -219,12 +222,10 @@
     "goal": "das RPO von {hours} Stunden",
     "rpo": "das Recovery Point Objective (RPO)",
     "help": "Stunden zwischen Snapshots festlegen. Das Intervall darf {goal} nicht überschreiten. Genug Zeit für den Abschluss jedes Backups einplanen.",
-    "minimum": "Mindestens 1 Tag.",
     "noExpiry": "0 deaktiviert den automatischen Ablauf.",
     "misses": "Das Snapshot-Intervall überschreitet das RPO von {hours} Std."
   },
   "retention": {
-    "positive": "Eine ganze Zahl von mindestens 1 Tag eingeben.",
     "unlimited": "Ganze Tage eingeben oder 0 für unbegrenzte Aufbewahrung.",
     "expires": "läuft nach {count} Tag ab | läuft nach {count} Tagen ab",
     "noLimit": "hat kein Ablaufdatum",
@@ -245,7 +246,6 @@
     "conflicts": "Widersprüchliche Filter",
     "resetFilters": "Beim Ändern der Quelle werden diese Filter gelöscht.",
     "example": "Optional, z. B. vor der Migration",
-    "descriptionRequired": "Eine vorhandene Beschreibung kann nicht gelöscht werden.",
     "tables": "Tabellenauswahl",
     "paths": "Pfadauswahl",
     "archive": "Archivieren nach (Tagen)",
@@ -273,7 +273,7 @@
     "archiveWarning": "Dateien laufen nach {count} Tag ab. Für eine vorherige Archivierung eine kürzere Frist als die Aufbewahrungsdauer wählen. | Dateien laufen nach {count} Tagen ab. Für eine vorherige Archivierung eine kürzere Frist als die Aufbewahrungsdauer wählen.",
     "native": "Native BigQuery-Tabellen-Snapshots verwenden",
     "nativeHint": "Snapshots bleiben in BigQuery. Es werden keine Tabellen nach Cloud Storage exportiert. Diese Auswahl lässt sich später nicht ändern.",
-    "nativeNote": "Im Backup-Projekt verwenden Snapshots denselben Dataset-Namen{dataset} und Standort wie die Quelle.",
+    "nativeNote": "Snapshots des Quell-Datasets{dataset} liegen in einem eigenen Dataset im Backup-Projekt am Standort der Quelle.",
     "noStorage": "Es sind keine Speicherklassen oder Regionen verfügbar.",
     "retryStorage": "Speicheroptionen neu laden",
     "storageHelp": "Die anfängliche Speicherklasse nach der erwarteten Zugriffshäufigkeit wählen. Nearline, Coldline und Archive eignen sich für zunehmend seltene Zugriffe. Bei vorzeitigem Löschen können Kosten anfallen.",
@@ -333,14 +333,14 @@
     "table": "Tabelle",
     "wholeBucket": "Die Schätzung berücksichtigt den gesamten Bucket. Pfadfilter haben keinen Einfluss.",
     "selectedTables": "Die Schätzung basiert auf der aktuellen Größe der ausgewählten Tabellen.",
-    "wholeDataset": "Die Schätzung umfasst das gesamte Dataset einschließlich ausgeschlossener Tabellen.",
-    "month": "Monat",
+    "wholeDataset": "Die Schätzung berücksichtigt die aktuelle Größe des Datasets ohne die ausgeschlossenen Tabellen.",
+    "month": "Monat (30 Tage)",
     "monthlyStorage": "Monatliche Speicherkosten",
-    "transfer": "Übertragung pro Vollbackup",
     "missingCurrency": "Bei einigen Schätzungen fehlt der Währungscode.",
     "how": "So werden die Kosten geschätzt",
-    "writes": "Zusätzliche Schreibvorgänge können die Kosten erhöhen.",
-    "range": "Die Übertragung wird mit {low} bis {high} pro GiB berechnet. Diese Kosten sind in der Speicherschätzung nicht enthalten."
+    "writes": "Jeder Monat umfasst 30 Tage. Die Schätzung geht von vollständigen Snapshots oder einer unveränderten Spiegelkopie aus, die bei Ablauf ersetzt wird. Netzwerkübertragung, Vorgänge, vorläufiges Löschen und künftige Datenänderungen sind ausgenommen.",
+    "sourceMissing": "Für die Kostenschätzung muss die Quelle verfügbar sein.",
+    "forecastTotal": "Speicher über 12 Monate"
   },
   "checks": {
     "error": "Die Einhaltung der Backup-Vorgaben konnte nicht geprüft werden.",

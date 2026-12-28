@@ -105,7 +105,7 @@ it("selects only the eligible backups on one page and keeps sort and page size a
   expect(sources()).toHaveLength(25);
   pageSelect().click();
   await nextTick();
-  expect(root.querySelectorAll("tbody input:checked")).toHaveLength(17);
+  expect(root.querySelectorAll("tbody input:checked")).toHaveLength(21);
   expect(pageSelect().checked).toBe(true);
   button("Next page").click();
   await nextTick();
@@ -139,13 +139,13 @@ it("lets a mixed selection be narrowed without applying any changes until Resume
   expect(pageSelect().indeterminate).toBe(true);
   pageSelect().click();
   await nextTick();
-  expect(root.textContent).toContain("8 selected");
-  expect(button("Delete")).toBeUndefined();
+  expect(root.textContent).toContain("10 selected");
+  expect(button("Delete").disabled).toBe(false);
   await change("Keep selected backups by status", BackupStatus.PAUSED);
   expect(control("Select backup orders").checked).toBe(false);
   expect(document.activeElement).toBe(button("Resume"));
   expect(root.textContent).toContain("2 selected");
-  expect(button("Delete").disabled).toBe(true);
+  expect(button("Delete").disabled).toBe(false);
   expect(patch).not.toHaveBeenCalled();
   button("Resume").click();
   await vi.waitFor(() => expect(button("Clear selection")).toBeUndefined());
@@ -157,13 +157,13 @@ it("lets a mixed selection be narrowed without applying any changes until Resume
   expect(sources()).toHaveLength(0);
 });
 
-it("names the affected backups and warns before an immediate deletion", async () => {
+it("names the affected backups and confirms a queued deletion", async () => {
   await start();
   const patch = vi.spyOn(DefaultService, "patchBackups");
   await select("orders");
   await select("event-stream");
   button("Delete").click();
-  await vi.waitFor(() => expect(dialog()?.textContent).toContain("deleted immediately"));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("marked for deletion"));
   expect(dialog()?.textContent).toContain("demo-analytics");
   expect(dialog()?.textContent).toContain("demo-1");
   expect(dialog()?.textContent).toContain("event-stream");
@@ -285,4 +285,48 @@ it("distinguishes an empty account from a search with no results", async () => {
   expect(button("Create backup").disabled).toBe(false);
   expect(button("Clear filters")).toBeUndefined();
   expect(pageSelect().disabled).toBe(true);
+});
+
+it("keeps details, recovery, resume and deletion available when the source disappeared", async () => {
+  await start();
+  const patch = vi.spyOn(DefaultService, "patchBackups");
+  await select("usage");
+  expect(button("Pause").disabled).toBe(true);
+  expect(button("Delete").disabled).toBe(false);
+  expect(button("Resume").disabled).toBe(false);
+  button("View details for usage").click();
+  await vi.waitFor(() => expect(button("Recovery", dialog()!)).toBeTruthy());
+  button("Recovery", dialog()!).focus();
+  await vi.waitFor(() => expect(button("Preview latest", dialog()!)?.disabled).toBe(false));
+  button("Close", dialog()!).click();
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  button("Resume").click();
+  await vi.waitFor(() =>
+    expect(patch).toHaveBeenCalledExactlyOnceWith({ backup_id: "demo-11", status: BackupStatus.NOT_STARTED }),
+  );
+  await vi.waitFor(() => expect(button("Clear selection")).toBeUndefined());
+});
+
+it("sends only ID and status when pausing and resuming a filtered backup", async () => {
+  await start();
+  const patch = vi.spyOn(DefaultService, "patchBackups");
+  for (const action of ["Pause", "Resume"]) {
+    await select("orders");
+    expect(button(action).disabled).toBe(false);
+    button(action).click();
+    await vi.waitFor(() => expect(button("Clear selection")).toBeUndefined());
+  }
+  expect(patch.mock.calls.map(([body]) => body)).toEqual([
+    { backup_id: "demo-1", status: BackupStatus.PAUSED },
+    { backup_id: "demo-1", status: BackupStatus.NOT_STARTED },
+  ]);
+});
+
+it("prevents editing or reselecting a backup pending deletion", async () => {
+  await start();
+  expect(button("Edit backup receipts").disabled).toBe(true);
+  expect(control("Select backup receipts")).toBeUndefined();
+  button("View details for receipts").click();
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("Sample backup for receipts"));
+  expect(button("Edit backup", dialog()!)).toBeUndefined();
 });

@@ -83,6 +83,11 @@ func handleRequestByProcessor[T, R any](ctx context.Context, w http.ResponseWrit
 		return
 	}
 
+	if okStatusCode == http.StatusNoContent {
+		w.WriteHeader(okStatusCode)
+		return
+	}
+
 	responseBody, err := json.Marshal(result)
 	if err != nil {
 		logMsg := fmt.Sprintf("Error creating response body. Err: %s", err)

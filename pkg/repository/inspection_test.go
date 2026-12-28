@@ -4,16 +4,13 @@ import (
 	"testing"
 
 	"github.com/go-pg/pg/v10"
-	"github.com/ottogroup/penelope/pkg/service"
 	"github.com/stretchr/testify/require"
 )
 
 func TestInspectionTransaction(t *testing.T) {
-	ctx := t.Context()
-	storage, err := service.NewStorageServiceWithConnectionOptions(ctx, getTestConnectOptions())
-	require.NoError(t, err)
+	ctx, storage := prepareTest(t)
 	inspect := NewInspection(storage.DB())
-	err = inspect(ctx, func(reader Inspection) error {
+	err := inspect(ctx, func(reader Inspection) error {
 		tx := reader.(inspection).tx
 		var mode, isolation, timeout string
 		_, err := tx.QueryOneContext(ctx, pg.Scan(&mode, &isolation, &timeout),

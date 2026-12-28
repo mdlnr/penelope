@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import BackupCreateDialog from "@/components/BackupCreateDialog.vue";
 import { createMockFetch } from "@/mocks/api";
-import { BackupStrategy, BackupType, DefaultService } from "@/models/api";
-import { usePrincipalStore } from "@/stores";
+import { BackupStatus, BackupStrategy, BackupType, DefaultService } from "@/models/api";
+import { useNotificationsStore, usePrincipalStore } from "@/stores";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type App, createApp, h, nextTick, ref } from "vue";
@@ -76,7 +76,7 @@ async function schedule(strategy: BackupStrategy) {
   await setField("Strategy", strategy);
 }
 async function selectStorage() {
-  await setField("Storage class", "STANDARD");
+  await setField("Storage class", "REGIONAL");
   await setField("Storage region", "EU");
 }
 async function addTag(label: string, value: string) {
@@ -213,10 +213,10 @@ it("validates the backup form and keeps evaluation separate from creation", asyn
   expect(dialog()?.textContent).toContain("one-time backup will expire");
   expect(document.querySelector("form")!.checkValidity()).toBe(true);
   button("Evaluate").click();
-  await vi.waitFor(() => expect(dialog()?.textContent).toContain("€0.60"));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("€0.14"));
   expect(dialog()?.querySelector(".summary")?.textContent).toContain("7 days");
   expect(dialog()?.querySelector(".facts")?.textContent).not.toContain("Retention");
-  expect(dialog()?.textContent).not.toContain("Month 7");
+  expect(dialog()?.textContent).toContain("Storage over 12 months");
   expect(dialog()?.textContent).toContain("Sample schedule check");
   expect(document.activeElement?.getAttribute("aria-label")).toBe("Backup evaluation");
   expect(create).not.toHaveBeenCalled();
@@ -248,6 +248,7 @@ it("reviews a native snapshot without storage configuration and preserves edits 
   field("Use native").click();
   await nextTick();
   expect(button("Retry storage options")).toBeUndefined();
+  expect(dialog()?.textContent).toContain("source dataset (events) use a separate dataset");
   dialog()!.querySelector("summary")!.click();
   await addTag("Include tables", "sales");
   await addTag("Exclude tables", "sales");
@@ -295,10 +296,19 @@ it("validates mirror paths and archived storage, then includes the last typed pa
   await nextTick();
   const options = field("Archive after").closest("details")!;
   options.open = true;
+  const secondary = field("Secondary storage") as HTMLSelectElement;
+  expect(secondary.disabled).toBe(true);
+  await setField("Storage region", "EUROPE-WEST1");
+  expect(Array.from(secondary.options, (option) => option.value)).toEqual(["", "EUROPE-WEST3"]);
   await setField("Secondary storage", "EUROPE-WEST3");
   await setField("Storage region", "EUROPE-WEST3");
-  expect(field("Secondary storage").value).toBe("");
-  await setField("Secondary storage", "EU");
+  expect(secondary.value).toBe("");
+  await setField("Secondary storage", "EUROPE-WEST1");
+  await setField("Storage region", "EU");
+  expect(secondary.disabled).toBe(true);
+  expect(secondary.value).toBe("");
+  await setField("Storage region", "EUROPE-WEST3");
+  await setField("Secondary storage", "EUROPE-WEST1");
   await setField("Archive after", "-1");
   options.open = false;
   button("Create").click();
@@ -317,9 +327,9 @@ it("validates mirror paths and archived storage, then includes the last typed pa
     exclude_prefixes: ["logs/temp/"],
   });
   expect(backup.target).toEqual({
-    storage_class: "STANDARD",
+    storage_class: "REGIONAL",
     region: "EUROPE-WEST3",
-    dual_region: "EU",
+    dual_region: "EUROPE-WEST1",
     archive_ttm: 10,
   });
   expect(backup.mirror_options).toEqual({ lifetime_in_days: 30 });
@@ -459,4 +469,23 @@ it("warns when the interval exceeds the RPO and limits implicit submission to ev
   await nextTick();
   await setField("Interval", "12");
   expect(dialog()?.textContent).not.toContain("exceeds your RPO");
+});
+
+it.each([
+  { status: BackupStatus.NOT_STARTED, color: "success", message: "Backup created" },
+  {
+    status: BackupStatus.PROVISIONING,
+    color: "warning",
+    message: "Backup saved. Destination setup will retry automatically.",
+  },
+])("reports $status after creation without resubmitting the request", async ({ status, color, message }) => {
+  const create = vi.spyOn(DefaultService, "postBackups").mockResolvedValue({ status, id: "demo" });
+  await open();
+  await selectSource("Cloud Storage", "audit-logs");
+  await schedule(BackupStrategy.ONESHOT);
+  await selectStorage();
+  button("Create").click();
+  await vi.waitFor(() => expect(created).toHaveBeenCalledOnce());
+  expect(create).toHaveBeenCalledOnce();
+  expect(useNotificationsStore().notifications).toMatchObject([{ message, color }]);
 });

@@ -2,21 +2,21 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
 
-	"github.com/ottogroup/penelope/pkg/http/impersonate"
-	"github.com/ottogroup/penelope/pkg/secret"
-	bq "github.com/ottogroup/penelope/pkg/service/bigquery"
-	"go.opentelemetry.io/otel"
-
+	"cloud.google.com/go/storage"
 	"github.com/golang/glog"
+	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/processor"
 	"github.com/ottogroup/penelope/pkg/repository"
+	"github.com/ottogroup/penelope/pkg/secret"
+	bq "github.com/ottogroup/penelope/pkg/service/bigquery"
 	"github.com/ottogroup/penelope/pkg/service/gcs"
 	"github.com/ottogroup/penelope/pkg/service/logging"
-	"github.com/pkg/errors"
+	"go.opentelemetry.io/otel"
 	"google.golang.org/api/googleapi"
 )
 
@@ -142,19 +142,37 @@ func (j *cleanupBackupService) cleanupBackup(ctxIn context.Context, backup *repo
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupBackupService).cleanupBackup")
 	defer span.End()
 
+	// A user may have changed expiration since the scan. Verify the policy
+	// under the row lock and enter the non-editable state before any deletion.
+	if backup.Status != repository.ToDelete {
+		if !backup.IsOneshot() || backup.SnapshotOptions.LifetimeInDays == 0 ||
+			(backup.Status != repository.Finished && backup.Status != repository.BackupFailed && backup.Status != repository.BackupIncomplete) {
+			return fmt.Errorf("backup %s is not eligible for cleanup", backup.ID)
+		}
+		if err := j.scheduleProcessor.RequestExpiredCleanup(ctx, backup); err != nil {
+			return err
+		}
+	}
+
 	if backup.UsesCloudStorageSink() {
 		if err := j.deleteSink(ctx, backup); err != nil {
 			return err
 		}
 	}
 
-	if repository.CloudStorage == backup.Type {
-		return j.deleteTransferJobs(ctx, backup)
-	} else if repository.BigQuery == backup.Type {
-		return j.deleteExtractJobs(ctx, backup)
+	var err error
+	switch backup.Type {
+	case repository.CloudStorage:
+		err = j.deleteTransferJobs(ctx, backup)
+	case repository.BigQuery:
+		err = j.deleteExtractJobs(ctx, backup)
+	default:
+		return fmt.Errorf("unsupported cleanup type %q", backup.Type)
 	}
-
-	return nil
+	if err != nil {
+		return err
+	}
+	return j.scheduleProcessor.MarkBackupDeleted(ctx, backup.ID)
 }
 
 func (j *cleanupBackupService) deleteSink(ctxIn context.Context, backup *repository.Backup) error {
@@ -172,25 +190,19 @@ func (j *cleanupBackupService) deleteSink(ctxIn context.Context, backup *reposit
 		prefix = repository.BuildStoragePath(backup.BackupOptions.BigQueryOptions.Dataset, "")
 	}
 
-	deletedObjects, err := gcsClient.DeleteObjectsWithObjectMatch(ctx, backup.Sink, prefix, nil)
-	if err != nil {
-		return err
+	for _, path := range []string{prefix, backup.GetTrashcanPath()} {
+		if _, err := gcsClient.DeleteObjectsWithObjectMatch(ctx, backup.Sink, path, nil); err != nil {
+			if errors.Is(err, storage.ErrBucketNotExist) || objectMissing(err) {
+				return nil
+			}
+			return fmt.Errorf("deleting objects in %s: %w", backup.Sink, err)
+		}
 	}
-	glog.Infof("deleted %d objects for backup with id %s with prefix=%q", deletedObjects, backup.ID, prefix)
-
-	// remove trashcan
-	deletedObjects, err = gcsClient.DeleteObjectsWithObjectMatch(ctx, backup.Sink, backup.GetTrashcanPath(), nil)
-	if err != nil {
-		return err
-	}
-	glog.Infof("deleted %d objects for backup with id %s with prefix=%q", deletedObjects, backup.ID, prefix)
-
 	err = gcsClient.DeleteBucket(ctx, backup.Sink)
-	if err != nil {
-		return fmt.Errorf("could not delete sink %s for project %s: %s", backup.Sink, backup.SinkOptions.TargetProject, err)
+	if err != nil && !errors.Is(err, storage.ErrBucketNotExist) && !objectMissing(err) {
+		return fmt.Errorf("deleting sink %s: %w", backup.Sink, err)
 	}
-
-	return j.scheduleProcessor.MarkBackupDeleted(ctx, backup.ID)
+	return nil
 }
 
 func (j *cleanupBackupService) deleteTransferJobs(ctxIn context.Context, backup *repository.Backup) error {
@@ -202,206 +214,207 @@ func (j *cleanupBackupService) deleteTransferJobs(ctxIn context.Context, backup 
 		return fmt.Errorf("could not create TransferJobHandler: %s", err)
 	}
 
-	// errors are ignored from here after because they are not crucial
-	jobPage := repository.Page{Size: repository.AllJobs}
-	jobs, err := j.scheduleProcessor.GetJobsForBackupID(ctx, backup.ID, jobPage)
-	if err == nil {
-		glog.Infof("Deleting transfer jobs for backup %s", backup.ID)
-		for _, job := range jobs {
-			if job.ForeignJobID.CloudStorageID.String() != "" {
-				err := jobHandler.DeleteTransferJob(ctx, backup.TargetProject, job.ForeignJobID.CloudStorageID.String())
-				if err != nil {
-					glog.Warningf("[FAIL] Error deleting transfer job %s: %s", job.ForeignJobID.CloudStorageID.String(), err)
-					continue
-				}
-			}
+	defer jobHandler.Close(ctx)
+	// Recurring snapshots may have many local runs of one remote transfer.
+	// Delete that transfer once while retiring each run separately.
+	removed := make(map[repository.TransferJobID]bool)
+	return j.cleanupJobs(ctx, backup, func(job *repository.Job) error {
+		id := job.CloudStorageID
+		if id == "" || removed[id] {
+			return nil
+		}
+		if err := jobHandler.DeleteTransferJob(ctx, backup.TargetProject, id.String()); err != nil {
+			return err
+		}
+		removed[id] = true
+		return nil
+	})
+}
 
-			err = j.scheduleProcessor.MarkJobDeleted(ctx, job.ID)
-			if err != nil {
-				glog.Errorf("[FAIL] Error marking job %s as deleted: %s", job.ID, err)
-				return err
-			}
-
-			glog.Infof("[SUCCESS] Deleting transfer job finished %s", job.ForeignJobID.CloudStorageID.String())
+func (j *cleanupBackupService) cleanupJobs(ctx context.Context, backup *repository.Backup, remove func(*repository.Job) error) error {
+	jobs, err := j.scheduleProcessor.GetJobsForBackupID(ctx, backup.ID, repository.Page{Size: repository.AllJobs})
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if job.Status == repository.JobDeleted || !job.DeletedTimestamp.IsZero() {
+			continue
+		}
+		if err := remove(job); err != nil {
+			return fmt.Errorf("cleaning job %s: %w", job.ID, err)
+		}
+		if err := j.scheduleProcessor.MarkJobDeleted(ctx, job.ID); err != nil {
+			return err
 		}
 	}
-
-	return err
+	return nil
 }
 
 func (j *cleanupBackupService) deleteBigQueryRevision(ctxIn context.Context, revision *repository.MirrorRevision) error {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupBackupService).deleteBigQueryRevision")
 	defer span.End()
 
+	// Only a positive TTL can make the latest live export eligible. Recheck
+	// before deleting it in case the owner relaxed retention after the scan.
+	if revision.MirrorLifetimeInDays > 0 {
+		current, err := j.scheduleProcessor.GetBackupForID(ctx, revision.BackupID)
+		if err != nil {
+			return fmt.Errorf("reload mirror backup %s: %w", revision.BackupID, err)
+		}
+		if current == nil || current.MirrorOptions.LifetimeInDays != revision.MirrorLifetimeInDays {
+			return fmt.Errorf("mirror retention changed for backup %s, skipping stale cleanup", revision.BackupID)
+		}
+	}
 	if revision.JobID != "" {
-		err := j.deleteObjects(ctx, revision)
-		if err != nil {
-			return err
-		}
-		err = j.scheduleProcessor.MarkJobDeleted(ctx, revision.JobID)
-		if err != nil {
+		if err := j.deleteObjects(ctx, revision); err != nil {
 			return err
 		}
 	}
-
-	err := j.scheduleProcessor.MarkSourceMetadataDeleted(ctx, revision.SourceMetadataID)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return j.scheduleProcessor.MarkSourceMetadataDeleted(ctx, revision.SourceMetadataID)
 }
 
 func (j *cleanupBackupService) cleanupCloudStorageObjects(ctxIn context.Context, backups []*repository.Backup) error {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupBackupService).cleanupCloudStorageObjects")
 	defer span.End()
 
-	// Part 1
-	glog.Info("Syncing cloud storage events")
-	err := j.syncCloudStorageEvents(ctx, backups)
-	if err != nil {
-		return err
-	}
-	glog.Info("Finished syncing cloud storage events")
-
-	// Part 2
-	glog.Info("Deleting expired trashcan objects")
+	var failures []error
 	for _, backup := range backups {
-		err := j.deleteExpiredObjectsFromTrashcan(ctx, backup)
-		if err != nil {
-			glog.Warningf("[FAIL] error during deleting of expired objects from trashcan for backup %s: %s", backup, err)
-		}
-	}
-	glog.Info("Finished deleting expired trashcan objects")
-
-	return nil
-}
-
-func (j *cleanupBackupService) syncCloudStorageEvents(ctxIn context.Context, backups []*repository.Backup) error {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupBackupService).syncCloudStorageEvents")
-	defer span.End()
-
-	for _, backup := range backups {
-		if repository.Mirror != backup.Strategy {
-			// cleanup of deleted objects is done only for Mirror strategy
+		if backup.Strategy != repository.Mirror || backup.Status == repository.NotStarted {
 			continue
 		}
-		if backup.Status == repository.NotStarted {
-			glog.Infof("Skipping backup %s because it's not yet started", backup.ID)
-			continue
-		}
-		// 3 hours for all backups, we are running every 4 hours so margin of 1 hour should be enough
-		iterationDeadline := time.Now().Add(time.Hour * time.Duration(3))
-		err := j.syncCloudStorageEventsForBackup(ctx, backup, iterationDeadline)
-		if err != nil {
-			glog.Warningf("[FAIL] error during syncing cloud storage events for backup %s: %s", backup, err)
+		if err := j.cleanupCloudStorageBackup(ctx, backup); err != nil {
+			failures = append(failures, fmt.Errorf("cleaning backup %s: %w", backup.ID, err))
 		}
 	}
-
-	return nil
+	return errors.Join(failures...)
 }
 
-func (j *cleanupBackupService) syncCloudStorageEventsForBackup(ctxIn context.Context, backup *repository.Backup, iterationDeadline time.Time) error {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupBackupService).syncCloudStorageEventsForBackup")
+func (j *cleanupBackupService) cleanupCloudStorageBackup(ctxIn context.Context, backup *repository.Backup) error {
+	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupBackupService).cleanupCloudStorageBackup")
 	defer span.End()
 
 	glog.Infof("Syncing cloud events storage objects for backup: %s", backup.ID)
 
 	client, err := j.newEventReader(ctx, backup)
 	if err != nil {
-		return errors.Wrap(err, fmt.Sprintf("could not instantiate LoggingClient for project %s", backup.TargetProject))
+		return fmt.Errorf("creating logging client for project %s: %w", backup.TargetProject, err)
 	}
 	defer client.Close()
 
 	gcsClient, err := j.newMirrorStorage(ctx, backup.TargetProject)
 	if err != nil {
-		return errors.Wrap(err, fmt.Sprintf("could not instantiate CloudStorageClient for project %s", backup.TargetProject))
+		return fmt.Errorf("creating storage client for project %s: %w", backup.TargetProject, err)
 	}
 	defer gcsClient.Close(ctx)
+	return j.syncTrashcan(ctx, backup, client, gcsClient)
+}
 
-	backupID := backup.ID
-	var timestampStart time.Time
-	if !backup.LastCleanupTime.IsZero() {
-		timestampStart = backup.LastCleanupTime
-	} else {
-		timestampStart = backup.CreatedTimestamp
+func (j *cleanupBackupService) syncTrashcan(ctx context.Context, backup *repository.Backup, client bucketEventReader, gcsClient gcs.CloudStorageClient) error {
+	start := backup.LastCleanupTime
+	if start.IsZero() {
+		start = backup.CreatedTimestamp
+	}
+	deadline := time.Now().Add(3 * time.Hour)
+	last, err := client.IterateOverBucketObjectEvents(ctx, backup, backup.Bucket, start, deadline, func(events []logging.BucketObjectEvent, kind logging.ObjectEvent) error {
+		return j.processCloudStorageEvents(ctx, backup, gcsClient, events, kind)
+	})
+	if err != nil {
+		return fmt.Errorf("processing bucket events: %w", err)
+	}
+	// A move may have replaced an old object before its new timestamp was
+	// recorded. Never expire entries after an incomplete sync.
+	if err := j.scheduleProcessor.UpdateLastCleanupTime(ctx, backup.ID, last); err != nil {
+		return err
+	}
+	return j.deleteExpiredTrashcanEntries(ctx, backup, gcsClient)
+}
+
+func (j *cleanupBackupService) processCloudStorageEvents(ctx context.Context, backup *repository.Backup, gcsClient gcs.CloudStorageClient, objs []logging.BucketObjectEvent, eventType logging.ObjectEvent) error {
+	if len(objs) == 0 {
+		return nil
+	}
+	filter := make([]processor.TrashcanEntry, 0, len(objs))
+	for _, obj := range objs {
+		if obj.Type != eventType || obj.ObjectName == "" || obj.Timestamp.IsZero() {
+			return fmt.Errorf("invalid %s event for backup %s: %s", eventType, backup.ID, obj)
+		}
+		filter = append(filter, processor.TrashcanEntry{BackupID: backup.ID, Source: obj.ObjectName})
+	}
+	entries, err := j.scheduleProcessor.FilterExistingTrashcanEntries(ctx, filter)
+	if err != nil {
+		return fmt.Errorf("looking up trashcan entries for backup %s: %w", backup.ID, err)
+	}
+	tracked := make(map[string]time.Time, len(entries))
+	for _, entry := range entries {
+		if entry.BackupID == backup.ID {
+			tracked[entry.Source] = entry.CreatedTimestamp
+		}
 	}
 
-	srcBucketName := backup.CloudStorageOptions.Bucket
-	targetBucketName := backup.Sink
-	lastTimestamp, err := client.IterateOverBucketObjectEvents(ctx, backup, srcBucketName, timestampStart, iterationDeadline, func(objs []logging.BucketObjectEvent, eventType logging.ObjectEvent) error {
-
+	// Drive changes from the audit events, never from unrequested database rows.
+	// Replayed events must not remove or overwrite a newer trashcan copy.
+	for _, obj := range objs {
+		previous, found := tracked[obj.ObjectName]
+		if found && !obj.Timestamp.Truncate(time.Microsecond).After(previous) {
+			continue
+		}
 		switch eventType {
 		case logging.Create:
-			// error ignored from here on because they are not crucial
-			var trashcanEntries []processor.TrashcanEntry
-			for _, obj := range objs {
-				trashcanEntries = append(trashcanEntries, processor.TrashcanEntry{BackupID: backupID, Source: obj.ObjectName})
+			if !found {
+				continue
 			}
-			exists, err := j.scheduleProcessor.FilterExistingTrashcanEntries(ctx, trashcanEntries)
-			if err != nil {
-				return errors.Wrapf(err, "FilterExistingTrashcanEntries failed for backup %s", backupID)
+			entry := processor.TrashcanEntry{BackupID: backup.ID, Source: obj.ObjectName, CreatedTimestamp: previous}
+			if err := j.removeTrashcanObject(ctx, backup, gcsClient, entry); err != nil {
+				return err
 			}
-			for _, exist := range exists {
-				gcsClient.DeleteObject(ctx, targetBucketName, fmt.Sprintf("%s/%s", backup.GetTrashcanPath(), exist.Source))
-				j.scheduleProcessor.DeleteTrashcanEntry(ctx, backupID, exist.Source)
-				glog.Infof("Deleted object from trashcan %s", exist.Source)
-			}
+			delete(tracked, obj.ObjectName)
 		case logging.Delete:
-			for _, obj := range objs {
-				err = gcsClient.MoveObject(ctx, targetBucketName, obj.ObjectName, fmt.Sprintf("%s/%s", backup.GetTrashcanPath(), obj.ObjectName))
-				if err == nil {
-					glog.Infof("Moved object from backup to trashcan %s", obj)
-					if err := j.scheduleProcessor.AddTrashcanEntry(ctx, backupID, obj.ObjectName, obj.Timestamp); err != nil {
-						glog.Errorf("could not add entry to trashcan table %s. err %v", obj, err)
-					}
-				} else {
-					if errOK, ok := err.(*googleapi.Error); ok && errOK.Code == 404 {
-						// object was deleted before file was put into backup
-						continue
-					} else {
-						glog.Errorf("could not move object to trashcan %s. err %v", obj, err)
-					}
+			path := backup.GetTrashcanPath() + "/" + obj.ObjectName
+			entry := processor.TrashcanEntry{BackupID: backup.ID, Source: obj.ObjectName, CreatedTimestamp: obj.Timestamp}
+			err := j.scheduleProcessor.ApplyTrashcanChange(ctx, entry, repository.Add, func() error {
+				return gcsClient.MoveObject(ctx, backup.Sink, obj.ObjectName, path)
+			})
+			if err != nil {
+				if objectMissing(err) {
+					// The source object was deleted before it was backed up.
+					continue
 				}
+				return fmt.Errorf("moving object %s to trashcan for backup %s: %w", obj.ObjectName, backup.ID, err)
 			}
+			tracked[obj.ObjectName] = obj.Timestamp
+		}
+	}
+	return nil
+}
+
+func objectMissing(err error) bool {
+	var apiErr *googleapi.Error
+	return errors.Is(err, storage.ErrObjectNotExist) || (errors.As(err, &apiErr) && apiErr.Code == 404)
+}
+
+func (j *cleanupBackupService) removeTrashcanObject(ctx context.Context, backup *repository.Backup, client gcs.CloudStorageClient, entry processor.TrashcanEntry) error {
+	path := backup.GetTrashcanPath() + "/" + entry.Source
+	return j.scheduleProcessor.ApplyTrashcanChange(ctx, entry, repository.Delete, func() error {
+		if err := client.DeleteObject(ctx, backup.Sink, path); err != nil && !objectMissing(err) {
+			return fmt.Errorf("deleting trashcan object %s/%s: %w", backup.Sink, path, err)
 		}
 		return nil
 	})
-
-	if err != nil {
-		return errors.Wrap(err, fmt.Sprintf("could not process objects from logs for %s: %s", backup, err))
-	}
-	glog.Infof("Finish syncing cloud storage objects events for backup: %s with last timestamp: %s", backup.ID, lastTimestamp)
-	return j.scheduleProcessor.UpdateLastCleanupTime(ctx, backupID, lastTimestamp)
 }
 
-func (j *cleanupBackupService) deleteExpiredObjectsFromTrashcan(ctxIn context.Context, backup *repository.Backup) error {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*cleanupBackupService).deleteExpiredObjectsFromTrashcan")
-	defer span.End()
-
-	gcsClient, err := j.newMirrorStorage(ctx, backup.TargetProject)
+func (j *cleanupBackupService) deleteExpiredTrashcanEntries(ctx context.Context, backup *repository.Backup, gcsClient gcs.CloudStorageClient) error {
+	entries, err := j.scheduleProcessor.GetEntriesInTrashcanBefore(ctx, backup.ID, maxMirrorRevisionLifetimeInWeeks)
 	if err != nil {
-		return errors.Wrap(err, fmt.Sprintf("could not instantiate CloudStorageClient for project %s", backup.TargetProject))
+		return fmt.Errorf("getting expired trashcan entries for backup %s: %w", backup.ID, err)
 	}
-	defer gcsClient.Close(ctx)
-	entries, err := j.scheduleProcessor.GetEntriesInTrashcanBefore(ctx, maxMirrorRevisionLifetimeInWeeks)
-	if err != nil {
-		return errors.Wrap(err, "could not get entries in trashcan after max revision lifetime")
-	}
-
-	glog.Infof("Deleting expired trashcan objects for backup: %s", backup)
 	for _, entry := range entries {
-		err := gcsClient.DeleteObject(ctx, backup.CloudStorageOptions.Bucket, fmt.Sprintf("%s/%s", backup.GetTrashcanPath(), entry.Source))
-		if err, ok := err.(*googleapi.Error); ok && err.Code != 404 {
-			return errors.Wrap(err, fmt.Sprintf("could not delete object %s:%s", backup.CloudStorageOptions.Bucket, fmt.Sprintf("%s/%s", backup.GetTrashcanPath(), entry.Source)))
+		if entry.BackupID != backup.ID {
+			continue
 		}
-
-		err = j.scheduleProcessor.DeleteTrashcanEntry(ctx, backup.ID, entry.Source)
-		if err != nil {
-			return errors.Wrap(err, fmt.Sprintf("could not delete db entry for backupID=%s : %s", backup.ID, entry.Source))
+		if err := j.removeTrashcanObject(ctx, backup, gcsClient, *entry); err != nil {
+			return err
 		}
 	}
-
 	return nil
 }
 
@@ -415,7 +428,7 @@ func (j *cleanupBackupService) deleteObjects(ctxIn context.Context, revision *re
 	}
 	defer gcsClient.Close(ctx)
 
-	prefix := repository.BuildStoragePath(revision.BigqueryDataset, revision.Source)
+	prefix := repository.BuildObjectStoragePrefix(revision.BigqueryDataset, revision.Source, revision.JobID)
 	objectPattern := regexp.MustCompile(repository.BuildObjectStoragePathPattern(revision.BigqueryDataset, revision.Source, revision.JobID))
 	deletedObjects, err := gcsClient.DeleteObjectsWithObjectMatch(ctx, revision.TargetSink, prefix, objectPattern)
 	if err != nil {
@@ -435,39 +448,17 @@ func (j *cleanupBackupService) deleteExtractJobs(ctx context.Context, backup *re
 		return fmt.Errorf("could not create ExtractJobHandler: %s", err)
 	}
 
-	// errors are ignored from here after because they are not crucial
-	jobPage := repository.Page{Size: repository.AllJobs}
-	jobs, err := j.scheduleProcessor.GetJobsForBackupID(ctx, backup.ID, jobPage)
-	if err == nil {
-		for _, job := range jobs {
-			if job.ForeignJobID.BigQueryID.String() != "" {
-				err := jobHandler.DeleteExtractJob(ctx, job.ForeignJobID.BigQueryID)
-				if err != nil {
-					glog.Warningf("[FAIL] Error deleting extract job %s: %s", job.ForeignJobID.BigQueryID.String(), err)
-					continue
-				}
+	return j.cleanupJobs(ctx, backup, func(job *repository.Job) error {
+		if backup.UseNativeTableSnapshots {
+			dataset := repository.BuildSnapshotDatasetName(backup.Dataset, backup.ID)
+			table := repository.BuildSnapshotTableName(job.Source, job.ID)
+			if err := jobHandler.DeleteTable(ctx, backup.TargetProject, dataset, table); err != nil {
+				return fmt.Errorf("deleting native snapshot %s.%s: %w", dataset, table, err)
 			}
-
-			if backup.BackupOptions.BigQueryOptions.UseNativeTableSnapshots {
-				table := repository.BuildSnapshotTableName(job.Source, job.ID)
-				if err := jobHandler.DeleteTable(ctx, backup.TargetProject, backup.BackupOptions.BigQueryOptions.Dataset, table); err != nil {
-					glog.Warningf("[FAIL] Error deleting table snapshot %s.%s: %s", backup.BackupOptions.BigQueryOptions.Dataset, table, err)
-					continue
-				}
-			}
-
-			err = j.scheduleProcessor.MarkJobDeleted(ctx, job.ID)
-			if err != nil {
-				glog.Warningf("[FAIL] Error marking job %s as deleted: %s", job.ID, err)
-				return err
-			}
-
-			glog.Infof("[SUCCESS] Deleting extract job finished %s", job.ForeignJobID.BigQueryID.String())
-
 		}
-	} else {
-		glog.Warningf("[FAIL] Error getting extract jobs for backup %s: %s", backup.ID, err)
-	}
-
-	return err
+		if job.BigQueryID != "" {
+			return jobHandler.DeleteExtractJob(ctx, job.BigQueryID)
+		}
+		return nil
+	})
 }

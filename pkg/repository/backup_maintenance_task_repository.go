@@ -46,6 +46,7 @@ type BackupMaintenanceTask struct {
 	LockToken         *uuid.UUID
 	LeaseExpiresAt    *time.Time
 	LastHeartbeatAt   *time.Time
+	RerunRequested    bool
 }
 
 type BackupMaintenanceTaskRepository interface {
@@ -103,6 +104,21 @@ RETURNING *`, backupID, taskName, string(rawParameters))
 	return task, nil
 }
 
+// A running worker may already have read the old TTL. Keep its lease intact
+// and request another pass when it finishes. Repeated edits share one row.
+func enqueueSnapshotExpiration(ctx context.Context, tx *pg.Tx, backupID string, days uint) error {
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO backup_maintenance_tasks (backup_id,task_name,task_parameters)
+VALUES (?, ?, jsonb_build_object('expiration_in_days', ?::int))
+ON CONFLICT (backup_id,task_name) WHERE audit_finished_timestamp IS NULL
+DO UPDATE SET task_parameters=EXCLUDED.task_parameters,
+              rerun_requested=backup_maintenance_tasks.lock_token IS NOT NULL`, backupID, UpdateTableSnapshotExpirationDate, days)
+	if err != nil {
+		return fmt.Errorf("queue snapshot expiration for %s: %w", backupID, err)
+	}
+	return nil
+}
+
 func (d *defaultBackupMaintenanceTaskRepository) Claim(ctxIn context.Context, worker string, leaseDuration time.Duration) (*BackupMaintenanceTask, error) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultBackupMaintenanceTaskRepository).Claim")
 	defer span.End()
@@ -125,7 +141,7 @@ WITH candidate AS (
     LIMIT 1
 )
 UPDATE backup_maintenance_tasks AS task
-SET locked_by = ?, lock_token = ?,
+SET locked_by = ?, lock_token = ?, rerun_requested = false,
     last_heartbeat_at = statement_timestamp(),
     lease_expires_at = statement_timestamp() + (? * interval '1 microsecond')
 FROM candidate
@@ -183,7 +199,8 @@ func (d *defaultBackupMaintenanceTaskRepository) Finish(ctxIn context.Context, i
 	}
 	result, err := d.storageService.DB().ExecContext(ctx, `
 UPDATE backup_maintenance_tasks
-SET audit_finished_timestamp = clock_timestamp(),
+SET audit_finished_timestamp = CASE WHEN NOT rerun_requested THEN clock_timestamp() END,
+    rerun_requested = false,
     locked_by = NULL, lock_token = NULL, lease_expires_at = NULL, last_heartbeat_at = NULL
 WHERE id = ? AND lock_token = ?
   AND audit_finished_timestamp IS NULL AND lease_expires_at > clock_timestamp()`, id, token)

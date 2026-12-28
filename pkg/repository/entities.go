@@ -41,11 +41,11 @@ type Backup struct {
 	tableName struct{} `pg:"backups,alias:b"`
 
 	ID                     string       `pg:"id,pk"`
-	Description            string       `pg:"description"`
+	Description            string       `pg:"description,use_zero"`
 	Status                 BackupStatus `pg:"status"`
 	Type                   BackupType   `pg:"type"`
-	RecoveryPointObjective int          `pg:"recovery_point_objective"`
-	RecoveryTimeObjective  int          `pg:"recovery_time_objective"`
+	RecoveryPointObjective int          `pg:"recovery_point_objective,use_zero"`
+	RecoveryTimeObjective  int          `pg:"recovery_time_objective,use_zero"`
 
 	Strategy          Strategy
 	SourceProject     string    `pg:"project"`
@@ -60,14 +60,26 @@ type Backup struct {
 	TrashcanCleanup
 }
 
-// GetTrashcanPath give a patho to object moved into trashcan
+// GetTrashcanPath returns the directory containing deleted source objects.
 func (b Backup) GetTrashcanPath() string {
 	return fmt.Sprintf(".trashcan_%s", b.ID)
+}
+
+func (b Backup) CanSchedule() bool {
+	return b.DeletedTimestamp.IsZero() && (b.Status == NotStarted || b.Status == Prepared)
 }
 
 // IsOneshot returns true if backup is oneshot snapshot
 func (b Backup) IsOneshot() bool {
 	return b.Strategy == Snapshot && b.SnapshotOptions.FrequencyInHours == 0
+}
+
+// RetentionDays returns the retention setting for the active strategy.
+func (b Backup) RetentionDays() uint {
+	if b.Strategy == Mirror {
+		return b.MirrorOptions.LifetimeInDays
+	}
+	return b.SnapshotOptions.LifetimeInDays
 }
 
 // UsesCloudStorageSink returns false only for BigQuery backups using native table snapshots, which have no GCS sink bucket
@@ -103,7 +115,7 @@ type SinkOptions struct {
 	DualRegion    string `pg:"target_dual_region"`
 	Sink          string `pg:"target_sink"`
 	StorageClass  string `pg:"target_storage_class"`
-	ArchiveTTM    uint   `pg:"archive_ttm"`
+	ArchiveTTM    uint   `pg:"archive_ttm,use_zero"`
 }
 
 // BackupOptions backup options for specific technology
@@ -190,8 +202,9 @@ func (j TransferJobID) String() string {
 
 // ForeignJobID job id for a specific technology
 type ForeignJobID struct {
-	BigQueryID     ExtractJobID  `pg:"bigquery_extract_job_id"`
-	CloudStorageID TransferJobID `pg:"cloudstorage_transfer_job_id"`
+	BigQueryID              ExtractJobID  `pg:"bigquery_extract_job_id"`
+	CloudStorageID          TransferJobID `pg:"cloudstorage_transfer_job_id"`
+	CloudStorageOperationID string        `pg:"cloudstorage_transfer_operation_id"`
 }
 
 // Job a backup unit of work
@@ -199,11 +212,14 @@ type Job struct {
 	//lint:ignore U1000 makes sure to have correct table name
 	tableName struct{} `pg:"jobs,alias:j"`
 
-	ID       string     `pg:"id,pk"`
-	BackupID string     `pg:"backup_id"`
-	Type     BackupType `pg:"type"`
-	Status   JobStatus  `pg:"status"`
-	Source   string     `pg:"source"`
+	ID                 string     `pg:"id,pk"`
+	BackupID           string     `pg:"backup_id"`
+	Type               BackupType `pg:"type"`
+	Status             JobStatus  `pg:"status"`
+	Source             string     `pg:"source"`
+	DispatchToken      string
+	DispatchUntil      time.Time
+	DispatchGeneration int `pg:",use_zero"`
 	ForeignJobID
 	EntityAudit
 }
@@ -229,6 +245,7 @@ type SourceMetadata struct {
 	BackupID         string    `pg:"backup_id"`
 	Source           string    `pg:"source"`
 	SourceChecksum   string    `pg:"source_checksum"`
+	NeedsExport      bool      `pg:"-"`
 	LastModifiedTime time.Time `pg:"last_modified_time"`
 	Operation        string    `pg:"operation"`
 

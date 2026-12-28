@@ -1,6 +1,6 @@
-import { formatDays, isDeleted } from "@/helpers/backups";
+import { isDeleted } from "@/helpers/backups";
 import { locale, t } from "@/i18n";
-import { type Backup, BackupStatus, BackupStrategy, type DefaultService } from "@/models/api";
+import { type Backup, BackupStatus, type DefaultService } from "@/models/api";
 import { computed } from "vue";
 
 type Costs = NonNullable<Awaited<ReturnType<typeof DefaultService.postBackupsCalculate>>["costs"]>;
@@ -9,6 +9,7 @@ type Checks = NonNullable<Awaited<ReturnType<typeof DefaultService.postBackupsCo
 export function estimateUnavailable(backup: Backup) {
   if (backup.status === BackupStatus.FINISHED) return "finished";
   if (isDeleted(backup)) return "deleted";
+  if (backup.status === BackupStatus.BACKUP_SOURCE_DELETED) return "sourceMissing";
   if (backup.bigquery_options?.use_native_table_snapshots) return "native";
   return "";
 }
@@ -36,22 +37,9 @@ function formatSize(bytes: number) {
   return bytes.toLocaleString(locale.value, { maximumFractionDigits: 2 }) + " " + units[unit];
 }
 
-// This range is a local approximation, separate from the API's storage figures.
-function transferRange(bytes: number) {
-  const gib = bytes / 2 ** 30;
-  const low = formatCost(0.02 * gib, "EUR");
-  const high = formatCost(0.05 * gib, "EUR");
-  return low === high ? low : low + " – " + high;
-}
-
-// The calculator returns either a single snapshot retention period in days or a monthly series.
-// The monthly values are displayed as supplied, never added up or extrapolated.
-export function storageEstimate(backup: Backup, costs?: Costs | null) {
+// Every period is a 30-day month, independent of the retention duration.
+export function storageEstimate(costs?: Costs | null) {
   const entries = (costs ?? []).filter(Boolean);
-  const days =
-    backup.strategy !== BackupStrategy.MIRROR && entries.length === 1
-      ? backup.snapshot_options?.lifetime_in_days
-      : undefined;
   const points = entries
     .map((point) => {
       const period = Number.isInteger(point.period) && (point.period ?? 0) > 0 ? point.period : undefined;
@@ -61,7 +49,7 @@ export function storageEstimate(backup: Backup, costs?: Costs | null) {
         period,
         currency,
         amount: formatCost(point.cost, currency),
-        label: days ? formatDays(days) : period == null ? t("cost.unknown") : t("cost.period", { period }),
+        label: period == null ? t("cost.unknown") : t("cost.period", { period }),
       };
     })
     .sort((a, b) => (a.period ?? Infinity) - (b.period ?? Infinity));
@@ -79,14 +67,26 @@ export function storageEstimate(backup: Backup, costs?: Costs | null) {
         point.period != null &&
         (index === 0 || point.period === (points[index - 1].period ?? 0) + 1),
     );
+  // Show the total only for a complete forecast with a single currency.
+  const fullYear = canChart && points.length === 12 && points[0].period === 1;
   return {
     points,
     canChart,
     currency,
-    title: !days && last?.period != null ? t("cost.periodTitle", { period: last.period }) : t("cost.estimate"),
-    amount: Number.isFinite(last?.cost) ? last?.amount : undefined,
+    title: fullYear
+      ? t("cost.forecastTotal")
+      : last?.period != null
+        ? t("cost.periodTitle", { period: last.period })
+        : t("cost.estimate"),
+    amount: fullYear
+      ? formatCost(
+          points.reduce((sum, p) => sum + (p.cost ?? 0), 0),
+          currency,
+        )
+      : Number.isFinite(last?.cost)
+        ? last?.amount
+        : undefined,
     size: size != null ? formatSize(size) : undefined,
-    transfer: size && points.every((point) => point.currency === "EUR") ? transferRange(size) : undefined,
   };
 }
 

@@ -28,7 +28,11 @@ const (
 )
 
 func (s ExtractJobState) String() string {
-	return []string{"Unspecified", "Pending", "Running", "Done", "Failed"}[s]
+	names := [...]string{"Unspecified", "Pending", "Running", "Done", "Failed", "FailedQuotaExceeded"}
+	if s < 0 || int(s) >= len(names) {
+		return names[StateUnspecified]
+	}
+	return names[s]
 }
 
 func toJobState(status bq.State) ExtractJobState {

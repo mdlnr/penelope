@@ -1,27 +1,21 @@
 runtime: go127
 service: penelope
+# Go serves the same Vite build and history routes as the local server.
 handlers:
-  -   url: /
-      static_files: static/ui/index.html
-      upload: static/ui/index.html
-
-  -   url: /static/ui/(images|js|css)/(.*)
-      static_files: static/ui/\1/\2
-      upload: static/ui/(images|js|css)/(.*)
-
-  -   url: /.*
-      script: auto
-      secure: always
+  - url: /.*
+    script: auto
+    secure: always
 
 env_variables:
   GCP_PROJECT_ID: <GCP_PROJECT_ID>
-  PENELOPE_PORT: <PENELOPE_PORT>
+  STATIC_FILES_PATH: frontend/dist
   POSTGRES_SOCKET: /cloudsql/<GCP_PROJECT>:<REGION>:<DB_INSTANCE>/.s.PGSQL.5432
   POSTGRES_USER: <POSTGRES_USER>
   POSTGRES_DB: <POSTGRES_DB>
   POSTGRES_PASSWORD: <POSTGRES_PASSWORD>
   DEFAULT_PROVIDER_BUCKET: <DEFAULT_PROVIDER_BUCKET>
   DEFAULT_BACKUP_SINK_PROVIDER_FOR_PROJECT_FILE_PATH: <DEFAULT_BACKUP_SINK_PROVIDER_FOR_PROJECT_FILE_PATH>
+  DEFAULT_GCP_SOURCE_PROJECT_PROVIDER_FILE_PATH: <DEFAULT_GCP_SOURCE_PROJECT_PROVIDER_FILE_PATH>
   DEFAULT_USER_PRINCIPAL_PROVIDER_FILE_PATH: <DEFAULT_USER_PRINCIPAL_PROVIDER_FILE_PATH>
   DEFAULT_PROVIDER_IMPERSONATE_GOOGLE_SERVICE_ACCOUNT: <DEFAULT_PROVIDER_IMPERSONATE_GOOGLE_SERVICE_ACCOUNT>
   DEFAULT_BUCKET_STORAGE_CLASS: REGIONAL

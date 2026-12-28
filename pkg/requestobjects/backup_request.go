@@ -54,23 +54,23 @@ type RestoreRequest struct {
 
 // UpdateRequest change backup
 type UpdateRequest struct {
-	BackupID    string `json:"backup_id"`
-	Description string `json:"description,omitempty"`
-	Status      string `json:"status,omitempty"`
-	MirrorTTL   uint   `json:"mirror_ttl,omitempty"`
-	SnapshotTTL uint   `json:"snapshot_ttl,omitempty"`
+	BackupID    string  `json:"backup_id"`
+	Description *string `json:"description,omitempty"`
+	Status      string  `json:"status,omitempty"`
+	MirrorTTL   *uint   `json:"mirror_ttl,omitempty"`
+	SnapshotTTL *uint   `json:"snapshot_ttl,omitempty"`
 	// only for scheduled Snapshot backups
-	SnapshotFrequencyInHours uint `json:"snapshot_frequency_in_hours,omitempty"`
-	ArchiveTTM               uint `json:"archive_ttm"`
-	RecoveryPointObjective   int  `json:"recovery_point_objective,omitempty"`
-	RecoveryTimeObjective    int  `json:"recovery_time_objective,omitempty"`
+	SnapshotFrequencyInHours *uint `json:"snapshot_frequency_in_hours,omitempty"`
+	ArchiveTTM               *uint `json:"archive_ttm,omitempty"`
+	RecoveryPointObjective   *int  `json:"recovery_point_objective,omitempty"`
+	RecoveryTimeObjective    *int  `json:"recovery_time_objective,omitempty"`
 	// only for GCS backups
-	IncludePath []string `json:"include_path,omitempty"`
-	ExcludePath []string `json:"exclude_path,omitempty"`
+	IncludePath []string `json:"include_path,omitzero"`
+	ExcludePath []string `json:"exclude_path,omitzero"`
 	// only for BigQuery backups
-	Table             []string `json:"table,omitempty"`
-	ExcludedTables    []string `json:"excluded_tables,omitempty"`
-	SnapshotFrequency uint     `json:"snapshot_frequency,omitempty"`
+	Table             []string `json:"table,omitzero"`
+	ExcludedTables    []string `json:"excluded_tables,omitzero"`
+	SnapshotFrequency *uint    `json:"snapshot_frequency,omitempty"`
 }
 
 // CreateRequest make a new backup
@@ -139,8 +139,8 @@ type BackupResponse struct {
 	Status                string                     `json:"status"`
 	Sink                  string                     `json:"sink"`
 	SinkProject           string                     `json:"sink_project"`
-	DataOwner             string                     `json:"data_owner"`
-	DataAvailabilityClass provider.AvailabilityClass `json:"data_availability_class"`
+	DataOwner             string                     `json:"data_owner,omitempty"`
+	DataAvailabilityClass provider.AvailabilityClass `json:"data_availability_class,omitempty"`
 
 	CreatedTimestamp string `json:"created,omitempty"`
 	UpdatedTimestamp string `json:"updated,omitempty"`
@@ -171,7 +171,8 @@ type JobResponse struct {
 
 // UpdateResponse response for a UpdateRequest
 type UpdateResponse struct {
-	UpdateRequest
+	BackupID string `json:"backup_id"`
+	Status   string `json:"status"`
 
 	CreatedTimestamp string `json:"created,omitempty"`
 	UpdatedTimestamp string `json:"updated,omitempty"`
@@ -198,6 +199,7 @@ type RestoreAction struct {
 
 // RestoreResponse response for a RestoreAction request
 type RestoreResponse struct {
+	Warning        string          `json:"warning,omitempty"`
 	BackupID       string          `json:"backup_id"`
 	RestoreActions []RestoreAction `json:"actions"`
 }
@@ -209,7 +211,8 @@ type CalculateRequest struct {
 
 // CalculatedResponse response for a CalculateRequest request
 type CalculatedResponse struct {
-	Costs []*Cost `json:"costs"`
+	Costs             []*Cost `json:"costs"`
+	UnavailableReason string  `json:"unavailable_reason,omitempty"`
 }
 
 // ComplianceRequest request compliance check for a backup

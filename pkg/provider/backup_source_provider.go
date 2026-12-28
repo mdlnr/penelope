@@ -3,11 +3,14 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/ottogroup/penelope/pkg/config"
 	"github.com/ottogroup/penelope/pkg/service/gcs"
 	"go.opentelemetry.io/otel"
 	"go.yaml.in/yaml/v4"
-	"time"
 )
 
 type AvailabilityClass string
@@ -34,6 +37,8 @@ type SourceGCPProjectProvider interface {
 }
 
 type defaultSourceGCPProjectProvider struct {
+	mu              sync.Mutex
+	bucket, object  string
 	client          gcs.CloudStorageClient
 	lastFetch       time.Time
 	refreshDuration time.Duration
@@ -50,19 +55,22 @@ func (d *defaultSourceGCPProjectProvider) GetSourceGCPProject(ctxIn context.Cont
 	ctx, span := otel.Tracer("").Start(ctxIn, "GetSourceGCPProject")
 	defer span.End()
 
-	if len(d.cache) == 0 || time.Since(d.lastFetch) > d.refreshDuration {
+	// Serialize refreshes, including a simultaneous first lookup. Publish a
+	// completely decoded slice and its timestamp together, never a partial file.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.lastFetch.IsZero() || time.Since(d.lastFetch) >= d.refreshDuration {
 
-		bucketName := config.DefaultProviderBucketEnv.MustGet()
-		objectName := config.DefaultProviderGCPSourceProjectPathEnv.MustGet()
-
-		object, err := d.client.ReadObject(ctx, bucketName, objectName)
+		object, err := readProviderFile(ctx, d.client, d.bucket, d.object)
 		if err != nil {
 			return SourceGCPProject{}, err
 		}
 
-		if err = yaml.Unmarshal(object, &d.cache); err != nil {
-			return SourceGCPProject{}, fmt.Errorf("can not parse yaml file %s", err)
+		var fresh []gcpSourceProject
+		if err = yaml.Unmarshal(object, &fresh); err != nil {
+			return SourceGCPProject{}, fmt.Errorf("parse source projects: %w", err)
 		}
+		d.cache = fresh
 		d.lastFetch = time.Now()
 	}
 
@@ -75,7 +83,7 @@ func (d *defaultSourceGCPProjectProvider) GetSourceGCPProject(ctxIn context.Cont
 		}
 	}
 
-	return SourceGCPProject{}, fmt.Errorf("could not find GCP source project for %s in backupProjectsPath %s", gcpProjectID, config.DefaultProviderGCPSourceProjectPathEnv.MustGet())
+	return SourceGCPProject{}, fmt.Errorf("could not find GCP source project for %s in backupProjectsPath %s", gcpProjectID, d.object)
 }
 
 func NewDefaultSourceGCPBackupProvider(ctxIn context.Context, gcsClient gcs.CloudStorageClient) (SourceGCPProjectProvider, error) {
@@ -83,13 +91,16 @@ func NewDefaultSourceGCPBackupProvider(ctxIn context.Context, gcsClient gcs.Clou
 	defer span.End()
 
 	if gcsClient == nil || !gcsClient.IsInitialized(ctx) {
-		return &defaultSourceGCPProjectProvider{}, fmt.Errorf("can not create instance of defaultGCSBackupProvider with unititialized GcsClient")
+		return nil, fmt.Errorf("source project provider needs an initialized storage client")
 	}
-
+	bucket := config.DefaultProviderBucketEnv.GetOrDefault("")
+	object := config.DefaultProviderGCPSourceProjectPathEnv.GetOrDefault("")
+	if strings.TrimSpace(bucket) == "" || strings.TrimSpace(object) == "" {
+		return nil, fmt.Errorf("%s and %s are required", config.DefaultProviderBucketEnv, config.DefaultProviderGCPSourceProjectPathEnv)
+	}
 	ttl, err := defaultProviderCacheTTL()
 	if err != nil {
-		return &defaultSourceGCPProjectProvider{}, fmt.Errorf("can not create instance of defaultGCSBackupProvider %s", err)
+		return nil, err
 	}
-
-	return &defaultSourceGCPProjectProvider{gcsClient, time.Now().Add(ttl * -2), ttl, []gcpSourceProject{}}, nil
+	return &defaultSourceGCPProjectProvider{client: gcsClient, bucket: bucket, object: object, refreshDuration: ttl}, nil
 }

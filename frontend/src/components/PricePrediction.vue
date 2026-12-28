@@ -90,7 +90,7 @@ const options = computed(() => {
       <dt>{{ t("cost.size") }}</dt>
       <dd>{{ estimate.size }}</dd>
     </div>
-    <template v-if="!months && !review">
+    <template v-if="!review">
       <div>
         <dt>{{ t("common.retention") }}</dt>
         <dd>{{ retention ? formatDays(retention) : t("common.indefinite") }}</dd>
@@ -104,10 +104,6 @@ const options = computed(() => {
         <dd>{{ destination }}</dd>
       </div>
     </template>
-    <div v-if="estimate.transfer">
-      <dt>{{ t("cost.transfer") }}</dt>
-      <dd>{{ estimate.transfer }}</dd>
-    </div>
   </dl>
   <p v-if="estimate.points.some((point) => !point.currency)" class="currency-note">
     {{ t("cost.missingCurrency") }}
@@ -117,9 +113,6 @@ const options = computed(() => {
       <Info :size="16" aria-hidden="true" />{{ t("cost.how") }}<ChevronDown :size="15" aria-hidden="true" />
     </summary>
     <p>{{ scope }} {{ t("cost.writes") }}</p>
-    <p v-if="estimate.transfer">
-      {{ t("cost.range", { low: formatCost(0.02, "EUR"), high: formatCost(0.05, "EUR") }) }}
-    </p>
   </details>
 </template>
 

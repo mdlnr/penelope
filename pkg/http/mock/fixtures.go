@@ -278,6 +278,7 @@ Content-Type: application/json; charset=UTF-8
 
 	getBackUpSourceNotFoundResponseForBigQuery = `HTTP/1.1 404 Not Found
 Content-Type: application/json; charset=UTF-8
+
 {
   "error": {
     "code": 404,
@@ -295,6 +296,7 @@ Content-Type: application/json; charset=UTF-8
 `
 	getBackUpSourceNotFoundResponseForCloudStorage = `HTTP/1.1 404 Not Found
 Content-Type: application/json; charset=UTF-8
+
 {
   "error": {
     "code": 404,

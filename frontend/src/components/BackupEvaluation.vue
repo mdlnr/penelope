@@ -36,13 +36,13 @@ const compliance = reactive(
     () => t("checks.error"),
   ),
 );
-const estimate = computed(() => storageEstimate(props.backup, costs.result?.costs));
+const estimate = computed(() => storageEstimate(costs.result?.costs));
 const noEstimate = computed(() =>
   unavailable.value
     ? t(`cost.${unavailable.value}`)
     : estimate.value.points.some((point) => Number.isFinite(point.cost))
       ? ""
-      : t("cost.empty"),
+      : costs.result?.unavailable_reason || t("cost.empty"),
 );
 const checks = computed(() => complianceSummary(compliance.result?.checks));
 const checkSection = ref<InstanceType<typeof EvaluationSection>>();

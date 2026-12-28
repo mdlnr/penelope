@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"github.com/ottogroup/penelope/pkg/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"testing"
@@ -159,12 +158,12 @@ func TestDefaultBackupRepository_UpdateBackup(t *testing.T) {
 		ExcludePath:            backupExcludePath,
 		Table:                  table,
 		ExcludedTables:         excludedTables,
-		MirrorTTL:              1000,
-		SnapshotTTL:            1001,
-		SnapshotFrequency:      48,
-		ArchiveTTM:             1002,
-		RecoveryPointObjective: 23,
-		RecoveryTimeObjective:  23,
+		MirrorTTL:              new(uint(1000)),
+		SnapshotTTL:            new(uint(1001)),
+		SnapshotFrequency:      new(uint(48)),
+		ArchiveTTM:             new(uint(1002)),
+		RecoveryPointObjective: new(23),
+		RecoveryTimeObjective:  new(23),
 	})
 	assert.NoError(t, err)
 
@@ -196,8 +195,8 @@ func TestDefaultBackupRepository_UpdateBackup_ToDeletedAndNotStarted(t *testing.
 	err = backupRepository.UpdateBackup(ctx, UpdateFields{
 		BackupID:               "simple-backup-id",
 		Status:                 NotStarted,
-		RecoveryPointObjective: 23,
-		RecoveryTimeObjective:  23,
+		RecoveryPointObjective: new(23),
+		RecoveryTimeObjective:  new(23),
 	})
 	require.NoError(t, err)
 
@@ -208,8 +207,8 @@ func TestDefaultBackupRepository_UpdateBackup_ToDeletedAndNotStarted(t *testing.
 	err = backupRepository.UpdateBackup(ctx, UpdateFields{
 		BackupID:               "simple-backup-id",
 		Status:                 BackupDeleted,
-		RecoveryPointObjective: 23,
-		RecoveryTimeObjective:  23,
+		RecoveryPointObjective: new(23),
+		RecoveryTimeObjective:  new(23),
 	})
 	require.NoError(t, err)
 
@@ -242,11 +241,11 @@ func TestDefaultBackupRepository_UpdateBackupOnlyOneRowShouldBeAffected(t *testi
 		ExcludePath:            backupExcludePath,
 		Table:                  tables,
 		ExcludedTables:         nil,
-		MirrorTTL:              0,
-		SnapshotTTL:            0,
-		ArchiveTTM:             0,
-		RecoveryPointObjective: 23,
-		RecoveryTimeObjective:  23,
+		MirrorTTL:              new(uint(0)),
+		SnapshotTTL:            new(uint(0)),
+		ArchiveTTM:             new(uint(0)),
+		RecoveryPointObjective: new(23),
+		RecoveryTimeObjective:  new(23),
 	})
 	assert.NoError(t, err)
 
@@ -365,13 +364,13 @@ func TestDefaultBackupRepository_GetByBackupStrategy(t *testing.T) {
 
 func TestDefaultBackupRepository_GetExpiredBigQueryMirrorRevisions_WithOneExpiredMirrorRevision(t *testing.T) {
 	backups := []Backup{
-		{ID: "backup-id-1", MirrorOptions: MirrorOptions{LifetimeInDays: 1}, Status: NotStarted, Strategy: Mirror},
+		{ID: "backup-id-1", Type: BigQuery, MirrorOptions: MirrorOptions{LifetimeInDays: 1}, Status: NotStarted, Strategy: Mirror},
 	}
 	jobs := []Job{
-		{ID: "job-id-1", Status: FinishedOk},
+		{ID: "job-id-1", Type: BigQuery, BackupID: "backup-id-1", Source: "orders", Status: FinishedOk},
 	}
 	metadata := []SourceMetadata{
-		{ID: 1, BackupID: "backup-id-1", CreatedTimestamp: time.Now().AddDate(0, 0, -2)},
+		{ID: 1, BackupID: "backup-id-1", Source: "orders", Operation: Add.String(), CreatedTimestamp: time.Now().AddDate(0, 0, -2)},
 	}
 	metadataJobs := []SourceMetadataJob{
 		{SourceMetadataID: 1, JobId: "job-id-1"},
@@ -391,13 +390,13 @@ func TestDefaultBackupRepository_GetExpiredBigQueryMirrorRevisions_WithOneExpire
 
 func TestDefaultBackupRepository_GetExpiredBigQueryMirrorRevisions_WithNoExpiredMirrorRevision(t *testing.T) {
 	backups := []Backup{
-		{ID: "backup-id-1", MirrorOptions: MirrorOptions{LifetimeInDays: 3}, Status: NotStarted, Strategy: Mirror},
+		{ID: "backup-id-1", Type: BigQuery, MirrorOptions: MirrorOptions{LifetimeInDays: 3}, Status: NotStarted, Strategy: Mirror},
 	}
 	jobs := []Job{
-		{ID: "job-id-1", Status: FinishedOk},
+		{ID: "job-id-1", Type: BigQuery, BackupID: "backup-id-1", Source: "orders", Status: FinishedOk},
 	}
 	metadata := []SourceMetadata{
-		{ID: 1, BackupID: "backup-id-1", CreatedTimestamp: time.Now().AddDate(0, 0, -2)},
+		{ID: 1, BackupID: "backup-id-1", Source: "orders", Operation: Add.String(), CreatedTimestamp: time.Now().AddDate(0, 0, -2)},
 	}
 	metadataJobs := []SourceMetadataJob{
 		{SourceMetadataID: 1, JobId: "job-id-1"},
@@ -450,14 +449,7 @@ func assertContainsSameElements(t *testing.T, first []string, second []string) {
 }
 
 func setUpAndGetBackupRepository(t *testing.T) *defaultBackupRepository {
-	options := getTestConnectOptions()
-	ctx := context.Background()
-
-	storageService, err := service.NewStorageServiceWithConnectionOptions(ctx, options)
-	assert.NoError(t, err)
-
-	err = clearDatabase(storageService)
-	assert.NoError(t, err)
+	_, storageService := prepareTest(t)
 
 	return &defaultBackupRepository{storageService: storageService}
 }

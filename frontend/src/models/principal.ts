@@ -1,4 +1,4 @@
-import { DefaultService, UserResponse } from "@/models/api";
+import { DefaultService, Role, UserResponse } from "@/models/api";
 
 export default class Principal {
   private _principal: UserResponse;
@@ -21,6 +21,13 @@ export default class Principal {
     }
 
     return "";
+  }
+
+  ownsProject(project?: string): boolean {
+    return (
+      !!project &&
+      !!this._principal.RoleBindings?.some((binding) => binding.Project === project && binding.Role === Role.OWNER)
+    );
   }
 
   getProjects(): string[] {

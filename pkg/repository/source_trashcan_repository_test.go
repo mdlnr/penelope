@@ -71,6 +71,19 @@ func TestDefaultSourceTrashcan_FilterExistingEntries_Empty(t *testing.T) {
 	assert.Len(t, result, 0)
 }
 
+func TestDefaultSourceTrashcan_EmptyFilterCannotMatchPopulatedTrashcan(t *testing.T) {
+	ctx, repo, err := prepareTestForDefaultSourceTrashcanRepository(t, "A", "B")
+	assert.NoError(t, err)
+	for _, id := range []string{"A", "B"} {
+		assert.NoError(t, repo.Add(ctx, id, "orders", time.Now()))
+	}
+	for _, filter := range [][]SourceTrashcan{nil, {}} {
+		entries, err := repo.FilterExistingEntries(ctx, filter)
+		assert.NoError(t, err)
+		assert.Empty(t, entries)
+	}
+}
+
 func TestDefaultSourceTrashcan_FilterExistingEntries_Single(t *testing.T) {
 	const backupID = "backup-id-192023"
 	const sourceID = "source-id-193923"
@@ -121,6 +134,19 @@ func TestDefaultSourceTrashcan_FilterExistingEntries_Multiple(t *testing.T) {
 	assert.Len(t, result, 2)
 }
 
+func TestTrashcanRetainsObjectsForFullFourWeeks(t *testing.T) {
+	ctx, repo, err := prepareTestForDefaultSourceTrashcanRepository(t, "A")
+	assert.NoError(t, err)
+	cutoff := time.Now().UTC().AddDate(0, 0, -28)
+	assert.NoError(t, repo.Add(ctx, "A", "still-recoverable", cutoff.Add(30*time.Minute)))
+	assert.NoError(t, repo.Add(ctx, "A", "expired", cutoff.Add(-30*time.Minute)))
+	entries, err := repo.GetBefore(ctx, "A", 4)
+	assert.NoError(t, err)
+	if assert.Len(t, entries, 1) {
+		assert.Equal(t, "expired", entries[0].Source)
+	}
+}
+
 func TestDefaultSourceTrashcan_GetBefore(t *testing.T) {
 	beforeOneWeek := time.Now().AddDate(0, 0, -8) // needs to be older than a week to be filtered out
 	now := time.Now()
@@ -143,9 +169,12 @@ func TestDefaultSourceTrashcan_GetBefore(t *testing.T) {
 		assert.NoError(t, err)
 	}
 
-	trashcans, err := repository.GetBefore(ctx, 1)
+	trashcans, err := repository.GetBefore(ctx, "backup-id-3", 1)
 	assert.NoError(t, err)
-	assert.Len(t, trashcans, 2)
+	if assert.Len(t, trashcans, 1) {
+		assert.Equal(t, "backup-id-3", trashcans[0].BackupID)
+		assert.Equal(t, "source-id-4", trashcans[0].Source)
+	}
 }
 
 func prepareTestForDefaultSourceTrashcanRepository(t *testing.T, backupIDs ...string) (context.Context, defaultSourceTrashcan, error) {

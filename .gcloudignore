@@ -1,0 +1,17 @@
+.gcloudignore
+.git
+.github
+.gitignore
+.codex
+.idea
+.pnpm-store
+node_modules
+resources/credentials/
+resources/provider/
+resources/screenshots/
+frontend/*
+!frontend/dist/
+output/
+.env*
+vite.local-http-headers.json
+penelope-iap.json

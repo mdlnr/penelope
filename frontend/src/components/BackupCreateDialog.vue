@@ -18,7 +18,7 @@ import {
 import { backupError, sourceName } from "@/helpers/backups";
 import { capitalize } from "@/helpers/filters";
 import { t } from "@/i18n";
-import { type CreateRequest, DefaultService } from "@/models/api";
+import { BackupStatus, type CreateRequest, DefaultService } from "@/models/api";
 import Notification from "@/models/notification";
 import { useNotificationsStore } from "@/stores";
 import { UiButton, UiEmptyState } from "@company/ui";
@@ -134,8 +134,14 @@ async function submit(event: SubmitEvent) {
   }
   saving.value = true;
   try {
-    await DefaultService.postBackups(payload);
-    notifications.addNotification(new Notification({ message: t("dialog.created"), color: "success" }));
+    const saved = await DefaultService.postBackups(payload);
+    const pending = saved?.status === BackupStatus.PROVISIONING;
+    notifications.addNotification(
+      new Notification({
+        message: pending ? t("dialog.provisioning") : t("dialog.created"),
+        color: pending ? "warning" : "success",
+      }),
+    );
     open.value = false;
     emit("created");
   } catch (reason) {

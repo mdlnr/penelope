@@ -48,16 +48,7 @@ func (p *defaultUserProvider) GetPrincipalForEmail(ctxIn context.Context, email 
 		return nil, errors.New("principal provider location is missing")
 	}
 
-	var object []byte
-	var err error
-
-	if config.IsProviderLocal.GetBoolOrDefault(false) {
-		filePath := filepath.Join(bucketName, objectName)
-		object, err = os.ReadFile(filePath)
-	} else {
-		object, err = p.client.ReadObject(ctx, bucketName, objectName)
-	}
-
+	object, err := readProviderFile(ctx, p.client, bucketName, objectName)
 	if err != nil {
 		return nil, err
 	}
@@ -126,4 +117,11 @@ func (p *defaultUserProvider) GetPrincipalForEmail(ctxIn context.Context, email 
 	}
 
 	return nil, ErrPrincipalNotFound
+}
+
+func readProviderFile(ctx context.Context, client gcs.CloudStorageClient, bucket, object string) ([]byte, error) {
+	if config.IsProviderLocal.GetBoolOrDefault(false) {
+		return os.ReadFile(filepath.Join(bucket, object))
+	}
+	return client.ReadObject(ctx, bucket, object)
 }

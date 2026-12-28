@@ -65,7 +65,7 @@ func (r *rescheduleJobsWithQuotaErrorService) Run(ctxIn context.Context) {
 		if !isQuotaRenewed {
 			continue
 		}
-		patch := repository.JobPatch{ID: job.ID, Status: repository.NotScheduled}
+		patch := repository.JobPatch{ID: job.ID, Status: repository.NotScheduled, ExpectedStatus: repository.FinishedQuotaError, DispatchGeneration: job.DispatchGeneration}
 		err = r.jobRepository.PatchJobStatus(ctx, patch)
 		if err != nil {
 			glog.Warningf("[FAIL] not able to reschedule job with ID: %s", job.ID)

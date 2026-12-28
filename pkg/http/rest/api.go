@@ -29,7 +29,7 @@ type NewAPIArgs struct {
 }
 
 func NewAPI(args NewAPIArgs) *API {
-	router := createRouter(args)
+	router := createRouter(args, actions.NewTaskRunHandler(args.TokenSourceProvider, args.CredentialsProvider))
 	return &API{router}
 }
 
@@ -43,9 +43,9 @@ func NewRestAPI(processorBuilder *builder.ProcessorBuilder, authMiddleware *auth
 	})
 }
 
-func createRouter(args NewAPIArgs) *mux.Router {
+func createRouter(args NewAPIArgs, runTask actions.TaskRunHandler) *mux.Router {
 	router := mux.NewRouter().StrictSlash(true)
-	for _, endpoint := range createEndpoints(args.ProcessorBuilder, args.TokenSourceProvider, args.CredentialsProvider) {
+	for _, endpoint := range createEndpoints(args.ProcessorBuilder, runTask) {
 		if endpoint.handler == nil {
 			msg := fmt.Sprintf("no handler defined for enpoint: %s", endpoint.pathWithoutTrailingSlash())
 			panic(msg)
@@ -54,18 +54,21 @@ func createRouter(args NewAPIArgs) *mux.Router {
 		h := endpoint.handler.ServeHTTP
 		if endpoint.authEnabled {
 			h = args.AuthMiddleware.AddAuthentication(h)
+			// mux matches methods before middleware. Let corsMiddleware
+			// answer preflights without authenticating or invoking the API.
+			endpoint.methods = append(endpoint.methods, http.MethodOptions)
 		}
 		router.HandleFunc(endpoint.pathWithoutTrailingSlash(), h).Methods(endpoint.methods...)
 		glog.V(4).Infof("Handler for %s registered\n", endpoint)
 	}
-	router.NotFoundHandler = notImplementedHandler()
+	router.NotFoundHandler = frontendHandler(config.StaticFilesPath.GetOrDefault("frontend/dist"), notImplementedHandler())
 
 	router.Use(loggingMiddleware)
 	router.Use(corsMiddleware)
 	return router
 }
 
-func createEndpoints(processorBuilder *builder.ProcessorBuilder, tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialsProvider secret.SecretProvider) []*Endpoint {
+func createEndpoints(processorBuilder *builder.ProcessorBuilder, runTask actions.TaskRunHandler) []*Endpoint {
 	return []*Endpoint{
 		newAPIEndpoint(
 			backupPath,
@@ -112,7 +115,7 @@ func createEndpoints(processorBuilder *builder.ProcessorBuilder, tokenSourceProv
 		newAPIEndpoint(
 			fmt.Sprintf("%s/{task}", tasksPath),
 			false,
-			actions.NewTaskRunHandler(tokenSourceProvider, credentialsProvider).ServeHTTP,
+			runTask.ServeHTTP,
 			[]string{http.MethodGet},
 		),
 		newAPIEndpoint(

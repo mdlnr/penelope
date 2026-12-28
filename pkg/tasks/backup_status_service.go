@@ -34,7 +34,7 @@ func (b *oneShotBackupStatusService) Run(ctxIn context.Context) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*oneShotBackupStatusService).Run")
 	defer span.End()
 
-	backups, err := b.backupRepository.GetBigQueryOneShotSnapshots(ctx, repository.Prepared)
+	backups, err := b.backupRepository.GetOneShotSnapshots(ctx, repository.Prepared)
 	if err != nil {
 		glog.Errorf("could not get prepared one shot snapshot backups: %s", err)
 		return
@@ -46,19 +46,28 @@ func (b *oneShotBackupStatusService) Run(ctxIn context.Context) {
 			continue
 		}
 
-		jobsFinished := jobStatistics[repository.FinishedOk] + jobStatistics[repository.FinishedError] + jobStatistics[repository.FinishedQuotaError] + jobStatistics[repository.Error]
-		if jobsFinished == 0 {
-			// no job was finished
-			// backup is freshly created or there are some jobs in progress
+		next := oneShotStatus(jobStatistics)
+		if next == repository.Prepared {
 			continue
 		}
-
-		jobsInProgress := jobStatistics[repository.NotScheduled] + jobStatistics[repository.Scheduled] + jobStatistics[repository.Pending]
-		if 0 < jobsInProgress {
-			// there are unfinished jobs
-			continue
+		err = b.backupRepository.UpdateBackup(ctx, repository.UpdateFields{BackupID: backup.ID, ExpectedStatus: repository.Prepared, Status: next})
+		if err != nil {
+			glog.Errorf("cannot set one-shot backup %s to %s: %s", backup.ID, next, err)
 		}
-
-		b.backupRepository.MarkStatus(ctx, backup.ID, repository.Finished)
 	}
+}
+
+func oneShotStatus(jobs repository.JobStatistics) repository.BackupStatus {
+	if jobs[repository.NotScheduled]+jobs[repository.Scheduled]+jobs[repository.Pending]+jobs[repository.FinishedQuotaError] > 0 {
+		return repository.Prepared
+	}
+	if jobs[repository.FinishedOk] == 0 {
+		return repository.BackupFailed
+	}
+	for status, count := range jobs {
+		if status != repository.FinishedOk && count > 0 {
+			return repository.BackupIncomplete
+		}
+	}
+	return repository.Finished
 }

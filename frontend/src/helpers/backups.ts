@@ -1,9 +1,12 @@
 import { dateTime, t } from "@/i18n";
-import { ApiError, type Backup, BackupStatus, BackupStrategy, BackupType } from "@/models/api";
+import { ApiError, type Backup, BackupStatus, BackupStrategy, BackupType, TrashcanCleanupStatus } from "@/models/api";
 import type { Tone } from "@company/ui";
 import { computed } from "vue";
 
 export const statusLabels = computed<Record<BackupStatus, string>>(() => ({
+  [BackupStatus.PROVISIONING]: t("status.Provisioning"),
+  [BackupStatus.FAILED]: t("status.Failed"),
+  [BackupStatus.INCOMPLETE]: t("status.Incomplete"),
   [BackupStatus.NOT_STARTED]: t("status.NotStarted"),
   [BackupStatus.PREPARED]: t("status.Prepared"),
   [BackupStatus.RUNNING]: t("status.Running"),
@@ -15,6 +18,8 @@ export const statusLabels = computed<Record<BackupStatus, string>>(() => ({
 }));
 
 export const statusTones: Partial<Record<BackupStatus, Tone>> = {
+  [BackupStatus.FAILED]: "danger",
+  [BackupStatus.INCOMPLETE]: "warning",
   [BackupStatus.RUNNING]: "success",
   [BackupStatus.FINISHED]: "info",
   [BackupStatus.PAUSED]: "warning",
@@ -23,11 +28,62 @@ export const statusTones: Partial<Record<BackupStatus, Tone>> = {
 };
 
 export function isDeleted(backup: Backup) {
-  return backup.status === BackupStatus.BACKUP_DELETED || backup.status === BackupStatus.BACKUP_SOURCE_DELETED;
+  return backup.status === BackupStatus.BACKUP_DELETED;
+}
+
+export function isReadOnly(backup: Backup) {
+  return isDeleted(backup) || backup.status === BackupStatus.TO_DELETE;
 }
 
 export function isActive(backup: Backup) {
-  return backup.status === BackupStatus.RUNNING || backup.status === BackupStatus.NOT_STARTED;
+  return (
+    backup.status === BackupStatus.PREPARED ||
+    backup.status === BackupStatus.RUNNING ||
+    backup.status === BackupStatus.NOT_STARTED
+  );
+}
+
+export function canResumeBackup(backup: Backup) {
+  return backup.status === BackupStatus.PAUSED || backup.status === BackupStatus.BACKUP_SOURCE_DELETED;
+}
+
+export function canDeleteBackup(backup: Backup) {
+  return (
+    isActive(backup) ||
+    canResumeBackup(backup) ||
+    backup.status === BackupStatus.FINISHED ||
+    backup.status === BackupStatus.FAILED ||
+    backup.status === BackupStatus.INCOMPLETE ||
+    backup.status === BackupStatus.PROVISIONING
+  );
+}
+
+export function supportsTrashcan(backup: Backup) {
+  return (
+    backup.type === BackupType.CLOUD_STORAGE &&
+    backup.strategy === BackupStrategy.MIRROR &&
+    !backup.bigquery_options?.use_native_table_snapshots &&
+    !!backup.id &&
+    !!backup.sink?.trim() &&
+    !!backup.sink_project?.trim() &&
+    !backup.deleted &&
+    backup.status !== BackupStatus.PROVISIONING &&
+    backup.status !== BackupStatus.TO_DELETE &&
+    !isDeleted(backup)
+  );
+}
+
+export function canScheduleCleanup(backup: Backup) {
+  return (
+    supportsTrashcan(backup) &&
+    (backup.trashcan_cleanup_status === TrashcanCleanupStatus.NOOP ||
+      backup.trashcan_cleanup_status === TrashcanCleanupStatus.ERROR)
+  );
+}
+
+export function nativeDatasetName(backup: Backup) {
+  const name = backup.bigquery_options?.dataset;
+  return name && backup.id ? `bkp_${name}_${backup.id.replaceAll("-", "_")}` : undefined;
 }
 
 export function sourceName(backup: Backup) {

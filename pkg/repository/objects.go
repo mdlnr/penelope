@@ -2,6 +2,7 @@ package repository
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/golang/glog"
@@ -82,7 +83,10 @@ const (
 	// Prepared backup had jobs prepared
 	Prepared BackupStatus = "Prepared"
 	// Finished backup was successful (for requring backup it will stay in that state unless error apreas)
-	Finished BackupStatus = "Finished"
+	Finished         BackupStatus = "Finished"
+	BackupFailed     BackupStatus = "Failed"
+	BackupIncomplete BackupStatus = "Incomplete"
+	Provisioning     BackupStatus = "Provisioning"
 	// Paused backup will not schedule new jobs
 	Paused BackupStatus = "Paused"
 	// ToDelete was marked to deletion
@@ -182,13 +186,14 @@ func (s StorageClass) EqualTo(storageClass string) bool {
 
 // MirrorRevision track changes for a BigQuery tables
 type MirrorRevision struct {
-	SourceMetadataID int
-	JobID            string
-	BackupID         string
-	BigqueryDataset  string
-	Source           string
-	TargetProject    string
-	TargetSink       string
+	SourceMetadataID     int
+	MirrorLifetimeInDays uint
+	JobID                string
+	BackupID             string
+	BigqueryDataset      string
+	Source               string
+	TargetProject        string
+	TargetSink           string
 }
 
 func (b MirrorRevision) String() string {
@@ -206,12 +211,18 @@ func BuildStoragePath(dataset, table string) string {
 
 // BuildFullObjectStoragePath create a sink's path for a GCS data
 func BuildFullObjectStoragePath(sink, dataset, table, jobID string) string {
-	return fmt.Sprintf("gs://%s/%s/%s-*.avro", sink, BuildStoragePath(dataset, table), jobID)
+	return fmt.Sprintf("gs://%s/%s*.avro", sink, BuildObjectStoragePrefix(dataset, table, jobID))
+}
+
+// BuildObjectStoragePrefix is shared by the extract URI and cleanup listing.
+func BuildObjectStoragePrefix(dataset, table, jobID string) string {
+	return BuildStoragePath(dataset, table) + "/" + jobID + "-"
 }
 
 // BuildObjectStoragePathPattern create a sink's path for a BigQuery data
 func BuildObjectStoragePathPattern(dataset, table, jobID string) string {
-	return fmt.Sprintf("%s/%s-.*.avro", BuildStoragePath(dataset, table), jobID)
+	prefix := BuildObjectStoragePrefix(dataset, table, jobID)
+	return "^" + regexp.QuoteMeta(prefix) + `[0-9]+\.avro$`
 }
 
 // BuildSnapshotDatasetName create a deterministic name for a native BigQuery dataset snapshot
@@ -230,7 +241,10 @@ func logQueryError(source string, err error, args ...any) {
 
 // JobPatch defines update fields for a Job
 type JobPatch struct {
-	ID     string
-	Status JobStatus
+	ExpectedStatus     JobStatus
+	DispatchToken      string
+	DispatchGeneration int
+	ID                 string
+	Status             JobStatus
 	ForeignJobID
 }

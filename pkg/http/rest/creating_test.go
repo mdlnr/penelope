@@ -11,7 +11,6 @@ import (
 	"github.com/ottogroup/penelope/pkg/http/mock"
 	"github.com/ottogroup/penelope/pkg/repository"
 	"github.com/ottogroup/penelope/pkg/requestobjects"
-	"github.com/ottogroup/penelope/pkg/secret"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +19,7 @@ func TestCreateEmptyRequest(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -33,7 +32,7 @@ func TestCreateRequestMissingProject(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -53,7 +52,7 @@ func TestCreateRequestMissingStrategy(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -73,7 +72,7 @@ func TestCreateRequestUnknownStrategy(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -94,7 +93,7 @@ func TestCreateRequestMissingType(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -114,7 +113,7 @@ func TestCreateRequestUnknownType(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -135,7 +134,7 @@ func TestCreateRequestMissingRegion(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -154,7 +153,7 @@ func TestCreateRequestInvalidRegion(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -174,7 +173,7 @@ func TestCreateRequestInvalidStorageClass(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -200,7 +199,7 @@ func TestCreateBigQueryRequestMissingDataset(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -233,6 +232,7 @@ func post(t *testing.T, s *httptest.Server, path string, requestBody interface{}
 
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
+	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
@@ -249,6 +249,7 @@ func get(t *testing.T, s *httptest.Server, path string) (*http.Response, string)
 
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
+	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
@@ -268,6 +269,7 @@ func patch(t *testing.T, s *httptest.Server, path string, requestBody interface{
 
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
+	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)

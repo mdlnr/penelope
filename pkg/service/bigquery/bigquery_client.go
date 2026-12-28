@@ -193,12 +193,22 @@ func (d *defaultBigQueryClient) CopyTableAsSnapshot(ctxIn context.Context, req C
 	if err != nil {
 		return "", fmt.Errorf("could not get source dataset location: %w", err)
 	}
+	if req.JobID == "" {
+		req.JobID = "snapshot_" + uuid.NewString()
+	}
 	job, err := d.api.Jobs.Insert(d.targetProjectID, &bqapi.Job{
 		JobReference: &bqapi.JobReference{
-			ProjectId: d.targetProjectID, JobId: "snapshot_" + uuid.NewString(), Location: metadata.Location,
+			ProjectId: d.targetProjectID, JobId: req.JobID, Location: metadata.Location,
 		},
 		Configuration: &bqapi.JobConfiguration{Copy: copyConfig},
 	}).Context(ctx).Do()
+	if duplicateJob(err) {
+		conflict := err
+		job, err = d.api.Jobs.Get(d.targetProjectID, req.JobID).Location(metadata.Location).Context(ctx).Do()
+		if err != nil {
+			return "", fmt.Errorf("%w (could not verify existing snapshot job %s: %v)", conflict, req.JobID, err)
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("could not create snapshot copy job: %w", err)
 	}
@@ -391,6 +401,9 @@ func (d *defaultBigQueryClient) GetTablePartitions(ctxIn context.Context, projec
 		return nil, err
 	}
 
+	if metadata.TimePartitioning == nil {
+		return nil, fmt.Errorf("table %s.%s.%s is no longer partitioned", project, dataset, table)
+	}
 	if metadata.TimePartitioning.Type != bq.DayPartitioningType {
 		return nil, fmt.Errorf("GetTablePartitions failed for `%s.%s.%s`, because partition other then DAY is not supported", project, dataset, table)
 	}

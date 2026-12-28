@@ -35,6 +35,7 @@ it("requests successful jobs for each page and generates commands for the select
     });
   const restore = vi
     .spyOn(DefaultService, "getRestore")
+    .mockResolvedValueOnce({ warning: "Incomplete recovery.", actions: [{ action: 'restore "dataset"' }] })
     .mockResolvedValue({ actions: [{ action: 'restore "dataset"' }] });
   start();
   await vi.waitFor(() => expect(root.querySelector("tbody button")).toBeTruthy());
@@ -46,6 +47,7 @@ it("requests successful jobs for each page and generates commands for the select
   root.querySelector<HTMLButtonElement>("tbody button")!.click();
   await vi.waitFor(() => expect(root.querySelector("textarea")?.value).toContain("dataset"));
   expect(document.activeElement).toBe(root.querySelector("textarea"));
+  expect(root.querySelector('[role="alert"]')?.textContent).toBe("Incomplete recovery.");
   expect(restore).toHaveBeenCalledExactlyOnceWith("demo", "older");
   button("Back to recovery points").click();
   await vi.waitFor(() => expect(document.activeElement).toBe(button("Preview commands for job older")));
@@ -54,6 +56,7 @@ it("requests successful jobs for each page and generates commands for the select
   expect(jobs).toHaveBeenCalledTimes(2);
   button("Preview latest").click();
   await vi.waitFor(() => expect(root.querySelector("textarea")?.value).toContain("dataset"));
+  expect(root.textContent).not.toContain("Incomplete recovery.");
   expect(restore).toHaveBeenLastCalledWith("demo", undefined);
   expect(root.querySelector(".command-view")?.textContent).toContain("Latest backup");
 });

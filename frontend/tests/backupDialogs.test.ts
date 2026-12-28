@@ -2,6 +2,7 @@
 import BackupTable from "@/components/BackupTable.vue";
 import { createMockFetch } from "@/mocks/api";
 import { DefaultService } from "@/models/api";
+import { usePrincipalStore } from "@/stores";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type App, createApp, nextTick } from "vue";
@@ -20,7 +21,9 @@ beforeEach(async () => {
   const { backups } = await DefaultService.getBackups();
   app = createApp(BackupTable, { rows: backups, loading: false, modelValue: [], onUpdated: updated });
   document.body.append(root);
-  app.use(createPinia()).mount(root);
+  const pinia = createPinia();
+  await usePrincipalStore(pinia).principal.initPrincipal();
+  app.use(pinia).mount(root);
 });
 
 afterEach(() => {
@@ -114,7 +117,7 @@ it("loads estimates on demand and retries a failed estimate without repeating co
   expect(dialog()?.textContent).toContain("Could not estimate backup costs");
   expect(dialog()?.textContent).toContain("Simulated billing outage.");
   button("Retry estimate").click();
-  await vi.waitFor(() => expect(dialog()?.textContent).toContain("€18.00"));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("€207.30"));
   expect(dialog()?.querySelector(".facts")?.textContent).toContain("30 days");
   expect(dialog()?.textContent).not.toContain("Month 30");
   expect(costs).toHaveBeenCalledTimes(2);
@@ -127,7 +130,7 @@ it("shares an in-flight refresh across tab changes and cancels both requests whe
   open("View details for orders");
   await vi.waitFor(() => expect(button("Costs & checks")).toBeTruthy());
   button("Costs & checks").focus();
-  await vi.waitFor(() => expect(dialog()?.textContent).toContain("€18.00"));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("€207.30"));
   const estimate = Promise.withResolvers<Response>();
   const compliance = Promise.withResolvers<Response>();
   request.mockReturnValueOnce(estimate.promise).mockReturnValueOnce(compliance.promise);
@@ -254,14 +257,15 @@ it("shows the native snapshot destination and warns when existing data could exp
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("Native table snapshots"));
   expect(dialog()?.textContent).toContain("All tables");
   expect(dialog()?.textContent).not.toContain("Clean up trashcan");
-  expect(dialog()?.querySelector('a[href*="p=demo-recovery"]')?.textContent).toContain("inventory");
+  expect(dialog()?.querySelector('a[href*="p=demo-recovery"]')?.textContent).toContain("bkp_inventory_demo_3");
   button("Costs & checks").focus();
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("Sample schedule check"));
   expect(dialog()?.textContent).toContain("does not cover native BigQuery snapshots");
   expect(calculate).not.toHaveBeenCalled();
   button("Edit backup").click();
   await vi.waitFor(() => expect(field("Retention").value).toBe("30"));
-  expect((await enter("Retention", "0")).validity.rangeUnderflow).toBe(true);
+  expect((await enter("Retention", "0")).validity.valid).toBe(true);
+  expect(dialog()?.textContent).not.toContain("expire immediately");
   await enter("Retention", "14");
   expect(dialog()?.textContent).toContain("Older snapshots may expire immediately");
   await enter("Retention", "45");

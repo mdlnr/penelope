@@ -65,7 +65,6 @@ const intervalHelp = computed(() => {
 const lifetimeOptions = computed(() =>
   draft.value.strategy === BackupStrategy.MIRROR ? draft.value.mirror_options : draft.value.snapshot_options,
 );
-// The update API ignores empty descriptions and zero values for existing TTLs and archive delays.
 const previousLifetime = computed(() =>
   props.original?.strategy === BackupStrategy.MIRROR
     ? props.original.mirror_options?.lifetime_in_days
@@ -74,8 +73,7 @@ const previousLifetime = computed(() =>
 const previousArchive = computed(() => props.original?.target?.archive_ttm);
 const retentionHelp = computed(() => {
   const days = lifetimeOptions.value.lifetime_in_days;
-  if ((!days && previousLifetime.value) || (days != null && (days < 0 || !Number.isInteger(days))))
-    return previousLifetime.value ? t("retention.positive") : t("retention.unlimited");
+  if (days != null && (days < 0 || !Number.isInteger(days))) return t("retention.unlimited");
   const expiry = days ? t("retention.expires", days) : t("retention.noLimit");
   if (draft.value.strategy === BackupStrategy.ONESHOT) return t("retention.once", { expiry });
   if (draft.value.strategy === BackupStrategy.MIRROR) return t("retention.mirror", { expiry });
@@ -130,8 +128,6 @@ const retentionWarning = computed(() => {
       <UiInput
         :label="t('common.description')"
         :placeholder="editing ? undefined : t('form.example')"
-        :required="!!original?.description"
-        :error="original?.description && !draft.description ? t('form.descriptionRequired') : undefined"
         v-model="draft.description"
       />
       <template v-if="editing">
@@ -185,9 +181,9 @@ const retentionWarning = computed(() => {
             :label="t('schedule.retention')"
             :placeholder="previousLifetime ? undefined : '0'"
             type="number"
-            :min="previousLifetime ? 1 : 0"
+            min="0"
             :required="!!previousLifetime"
-            :hint="previousLifetime ? t('schedule.minimum') : t('schedule.noExpiry')"
+            :hint="t('schedule.noExpiry')"
             :help="retentionHelp"
             v-model="lifetimeOptions.lifetime_in_days"
           />
@@ -203,9 +199,9 @@ const retentionWarning = computed(() => {
           :label="t('form.archive')"
           :placeholder="previousArchive ? undefined : '0'"
           type="number"
-          :min="previousArchive ? 1 : 0"
+          min="0"
           :required="!!previousArchive"
-          :hint="previousArchive ? t('schedule.minimum') : t('form.noArchive')"
+          :hint="t('form.noArchive')"
           v-model="draft.target.archive_ttm"
         />
         <BackupObjectives v-model="draft" />

@@ -5,5 +5,6 @@
 export enum TrashcanCleanupStatus {
     NOOP = 'Noop',
     SCHEDULED = 'Scheduled',
+    IN_PROGRESS = 'InProgress',
     ERROR = 'Error',
 }
