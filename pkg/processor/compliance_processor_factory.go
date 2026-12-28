@@ -1,11 +1,15 @@
 package processor
 
 import (
-	iam "cloud.google.com/go/iam/apiv2"
-	"cloud.google.com/go/iam/apiv2/iampb"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"path"
+	"strings"
+
+	iam "cloud.google.com/go/iam/apiv2"
+	"cloud.google.com/go/iam/apiv2/iampb"
 	"github.com/golang/glog"
 	"github.com/ottogroup/penelope/pkg/config"
 	"github.com/ottogroup/penelope/pkg/http/auth"
@@ -20,8 +24,6 @@ import (
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 	"google.golang.org/api/serviceusage/v1"
-	"net/http"
-	"strings"
 )
 
 type ComplianceProcessorFactory interface {
@@ -78,7 +80,7 @@ type complianceProcessor struct {
 
 // Process request
 func (c *complianceProcessor) Process(ctxIn context.Context, args *Argument[requestobjects.ComplianceRequest]) (requestobjects.ComplianceResponse, error) {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*calculatingProcessor).Process")
+	ctx, span := otel.Tracer("").Start(ctxIn, "(*complianceProcessor).Process")
 	defer span.End()
 
 	var request = args.Request
@@ -127,6 +129,7 @@ func (c *backupLocationCheck) Check(ctx context.Context, request requestobjects.
 			return requestobjects.ComplianceCheck{}, err
 		}
 
+		defer storageClient.Close(ctx)
 		details, err := storageClient.GetBucketDetails(ctx, request.GCSOptions.Bucket)
 		if err != nil {
 			return requestobjects.ComplianceCheck{}, err
@@ -136,28 +139,46 @@ func (c *backupLocationCheck) Check(ctx context.Context, request requestobjects.
 		return requestobjects.ComplianceCheck{}, fmt.Errorf("unknown request type `%s` for check backup location", request.Type)
 	}
 
-	sourceRegionConfig := getRegionConfiguration(sourceRegion)
-	targetRegionConfig := getRegionConfiguration(request.TargetOptions.Region)
-	targetDualRegionConfig := getRegionConfiguration(request.TargetOptions.DualRegion)
+	return locationCompliance(sourceRegion, request), nil
+}
 
-	distance := sourceRegionConfig.Location.Distance(targetRegionConfig.Location)
-	dualDistance := sourceRegionConfig.Location.Distance(targetDualRegionConfig.Location)
-
+func locationCompliance(source string, request requestobjects.ComplianceRequest) requestobjects.ComplianceCheck {
 	result := requestobjects.ComplianceCheck{
 		Field:       "target.region",
-		Passed:      false,
-		Description: "Data and backup location should be at least 200km apart",
+		Description: "Data and backup locations should be at least 200 km apart",
 	}
-
-	if sourceRegionConfig.MultiRegion || targetRegionConfig.MultiRegion {
+	// EnsureTargetDataset places native snapshots in the source location.
+	// Even a multi-region dataset cannot guarantee separation in this case.
+	if repository.BigQuery.EqualTo(request.Type) && request.BigQueryOptions.UseNativeTableSnapshots {
+		result.Details = "Native BigQuery snapshots use the source dataset location"
+		if source != "" {
+			result.Details += " (" + source + ")"
+		}
+		result.Details += ". A 200 km separation cannot be guaranteed."
+		return result
+	}
+	src := getRegionConfiguration(source)
+	target := getRegionConfiguration(request.TargetOptions.Region)
+	secondary := request.TargetOptions.DualRegion
+	if src.Region == "" || target.Region == "" || (secondary != "" && !ValidDualRegion(request.TargetOptions.Region, secondary)) {
+		result.Details = "The distance could not be verified for the specified locations."
+		return result
+	}
+	if src.MultiRegion || target.MultiRegion {
+		result.Passed = true
 		result.Details = "Data or backup location is multi-region"
-		result.Passed = true
-	} else if distance > 200 || (request.TargetOptions.DualRegion != "" && dualDistance > 200) {
-		result.Details = fmt.Sprintf("Data and backup location is %.2fkm apart", distance)
-		result.Passed = true
+		return result
 	}
-
-	return result, nil
+	distance := src.Location.Distance(target.Location)
+	result.Details = fmt.Sprintf("Distance to %s is %.2f km.", target.Region, distance)
+	if secondary != "" {
+		dual := getRegionConfiguration(secondary)
+		dualDistance := src.Location.Distance(dual.Location)
+		result.Details += fmt.Sprintf(" Distance to %s is %.2f km.", dual.Region, dualDistance)
+		distance = max(distance, dualDistance)
+	}
+	result.Passed = distance >= 200
+	return result
 }
 
 type backupProjectCheck struct {
@@ -233,23 +254,19 @@ func (c *backupOnlySinkProjectCheck) Check(ctx context.Context, request requesto
 	}
 
 	project := fmt.Sprintf("projects/%s", targetProject)
-	listServicesResponse, err := service.Services.List(project).Do()
-	if err != nil {
-		return requestobjects.ComplianceCheck{}, fmt.Errorf("could not list services for project %s: %s", targetProject, err)
-	}
-
-	var enabledServices []string
-	for _, s := range listServicesResponse.Services {
-		if s.State == "ENABLED" {
-			enabledServices = append(enabledServices, s.Name)
-		}
-	}
-
 	var invalidServices []string
-	for _, enabledService := range enabledServices {
-		if !contains(allowedServices, enabledService) {
-			invalidServices = append(invalidServices, enabledService)
+	err = service.Services.List(project).Filter("state:ENABLED").Pages(ctx, func(page *serviceusage.ListServicesResponse) error {
+		for _, s := range page.Services {
+			// Service names include the project and the services/ prefix.
+			name := path.Base(s.Name)
+			if s.State == "ENABLED" && !contains(allowedServices, name) {
+				invalidServices = append(invalidServices, name)
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return requestobjects.ComplianceCheck{}, fmt.Errorf("could not list services for project %s: %w", targetProject, err)
 	}
 
 	if len(invalidServices) > 0 {
@@ -257,6 +274,7 @@ func (c *backupOnlySinkProjectCheck) Check(ctx context.Context, request requesto
 			Field:       "request.Target",
 			Passed:      false,
 			Description: "Backup project should have only allowed services enabled",
+			Details:     strings.Join(invalidServices, ", "),
 		}, nil
 	}
 
@@ -282,6 +300,13 @@ type backupWithSingleWriterCheck struct {
 }
 
 func (c *backupWithSingleWriterCheck) Check(ctx context.Context, request requestobjects.ComplianceRequest) (requestobjects.ComplianceCheck, error) {
+	if repository.BigQuery.EqualTo(request.Type) && request.BigQueryOptions.UseNativeTableSnapshots {
+		return requestobjects.ComplianceCheck{
+			Field:       "request.Target",
+			Description: "Backup project should have a single writer",
+			Details:     "The Cloud Storage policy check cannot verify write access to the BigQuery dataset.",
+		}, nil
+	}
 	targetProject, err := c.backupProvider.GetSinkGCPProjectID(ctx, request.Project)
 	if err != nil {
 		return requestobjects.ComplianceCheck{}, err
@@ -315,6 +340,11 @@ func (c *backupWithSingleWriterCheck) Check(ctx context.Context, request request
 	if err != nil {
 		return requestobjects.ComplianceCheck{}, fmt.Errorf("could not create new IAM policies client: %s", err)
 	}
+	defer func() {
+		if err := policiesClient.Close(); err != nil {
+			glog.Errorf("could not close IAM policies client: %s", err)
+		}
+	}()
 
 	attachmentPoint := fmt.Sprintf("cloudresourcemanager.googleapis.com%%2Fprojects%%2F%s", targetProject)
 
@@ -372,10 +402,6 @@ func (c *backupWithSingleWriterCheck) Check(ctx context.Context, request request
 
 			compliant = true
 		}
-	}
-
-	if err := policiesClient.Close(); err != nil {
-		glog.Errorf("could not close IAM policies client: %s", err)
 	}
 
 	if compliant {

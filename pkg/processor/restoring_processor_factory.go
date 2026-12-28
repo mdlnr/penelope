@@ -70,14 +70,22 @@ func (l restoringProcessor) Process(ctxIn context.Context, args *Argument[reques
 		}
 		return requestobjects.RestoreResponse{}, errors.Wrapf(err, "get backup failed %s", request.BackupID)
 	}
-	jobs, err := l.JobRepository.GetBackupRestoreJobs(ctx, backup.ID, request.JobIDForTimestamp)
-	if err != nil {
-		return requestobjects.RestoreResponse{}, errors.Wrapf(err, "job repository GetBackupJobs failed  %s", request.JobIDForTimestamp)
-	}
-
 	if !auth.CheckRequestIsAllowed(args.Principal, requestobjects.Restoring, backup.SourceProject) {
 		return requestobjects.RestoreResponse{}, fmt.Errorf("%s is not allowed for user %q on project %q", requestobjects.Restoring.String(), args.Principal.User.Email, backup.TargetProject)
 	}
 
-	return mapToRestoreResponse(backup, jobs), err
+	jobs, err := l.JobRepository.GetBackupRestoreJobs(ctx, backup.ID, request.JobIDForTimestamp)
+	if errors.Is(err, repository.ErrInvalidRestorePoint) {
+		return requestobjects.RestoreResponse{}, requestobjects.ApiError{Code: 404, Message: err.Error()}
+	}
+	if err != nil && !errors.Is(err, repository.ErrIncompleteRestore) {
+		return requestobjects.RestoreResponse{}, errors.Wrap(err, "getting restore jobs")
+	}
+	response := mapToRestoreResponse(backup, jobs)
+	if len(jobs) == 0 {
+		response.Warning = "No recoverable exports at this restore point."
+	} else if err != nil {
+		response.Warning = "Incomplete recovery. Some sources have no recoverable export at this restore point."
+	}
+	return response, nil
 }

@@ -41,6 +41,9 @@ func (r *SourceMetadataRepository) GetLastByBackupID(ctxIn context.Context, back
 	versions := make(map[string]bool)
 	for i := len(r.SourceMetadatas) - 1; i >= 0; i-- {
 		curr := r.SourceMetadatas[i]
+		if curr.BackupID != backupID {
+			continue
+		}
 		if _, ok := versions[curr.Source]; ok {
 			continue
 		}

@@ -4,7 +4,7 @@ Penelope manages BigQuery and Cloud Storage backups. The Go API and scheduled wo
 
 ## Protect backup data
 
-- **Use a disposable PostgreSQL database for integration tests.** [REST tests](pkg/http/rest/init_test.go) and [task tests](pkg/tasks/init_test.go) delete rows in `init()`, even when `-run` matches no tests. [Repository tests](pkg/repository/source_metadata_job_repository_test.go) also clear tables. A local address alone does not establish that the database is disposable.
+- **Use a disposable PostgreSQL server for integration tests.** The [test harness](internal/testdb/testdb.go) creates, migrates and drops a separate database per package. Tests clear rows within these databases. Keep all test credentials separate from application credentials.
 - Use the mock frontend for UI work. Keep demo recovery commands commented out. Never run a restore, cleanup or real backup as a routine verification step.
 - Keep service account keys, database passwords and `frontend/vite.local-http-headers.json` out of commits. Use the checked-in fake credentials only for tests.
 
@@ -18,7 +18,7 @@ Penelope manages BigQuery and Cloud Storage backups. The Go API and scheduled wo
 
 Compare [OpenAPI](resources/openapi.yaml) with the Go handlers and [request types](pkg/requestobjects/backup_request.go) before regenerating the TypeScript client.
 
-**Check the snapshot interval field.** The schema calls it `snapshot_frequency` on update. Go and the [checked-in client](frontend/src/models/api/models/UpdateRequest.ts) use `snapshot_frequency_in_hours`. Regenerating from the current schema drops the field used by the edit dialog.
+**Keep the snapshot interval compatible.** Send `snapshot_frequency_in_hours` for updates. The API also accepts the legacy `snapshot_frequency` alias and rejects conflicting values. Keep both in the [generated client](frontend/src/models/api/models/UpdateRequest.ts).
 
 When changing the contract, align the schema with the server, run `pnpm openapi:gen` from `frontend/` and inspect the diff in `src/models/api/`. Keep generated files free of manual edits. Update the mock API and [client tests](frontend/tests/mockApi.test.ts) alongside the contract.
 
@@ -47,8 +47,7 @@ Run from the repository root with the Go version declared in [go.mod](go.mod). F
 
 For the full suite, follow the [Go workflow](.github/workflows/go.yml) with an isolated database.
 
-1. Explicitly set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` and `POSTGRES_PASSWORD` for the disposable instance. Unset `POSTGRES_SOCKET` because it overrides TCP settings in the service client.
-2. Apply `resources/migrations/` to that same database with Flyway.
-3. Set `GOOGLE_APPLICATION_CREDENTIALS` to `"$PWD/resources/credentials/fake-service-account.json"` and run `TZ=UTC go test -p 1 ./...`. Run packages serially because they share tables.
+1. Configure the [test server](Readme.md#running-go-tests) with `PENELOPE_TEST_POSTGRES_HOST`, `PENELOPE_TEST_POSTGRES_PORT`, `PENELOPE_TEST_POSTGRES_USER` and `PENELOPE_TEST_POSTGRES_PASSWORD` if using non-default settings. The test role needs `CREATEDB`. Application connection settings are ignored.
+2. Set `GOOGLE_APPLICATION_CREDENTIALS` to `"$PWD/resources/credentials/fake-service-account.json"` and run `TZ=UTC go test -p 1 ./...`. To exercise the production UI bundle, set `PENELOPE_TEST_UI_DIR` to the absolute path of your temporary frontend build.
 
 Report which checks ran and any unverified behavior. Keep the diff focused on the request and exclude local settings and build output.

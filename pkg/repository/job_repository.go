@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-pg/pg/v10"
 	"github.com/go-pg/pg/v10/orm"
+	"github.com/google/uuid"
 	"github.com/ottogroup/penelope/pkg/secret"
 	"github.com/ottogroup/penelope/pkg/service"
 	"github.com/pkg/errors"
@@ -28,6 +29,7 @@ type Page struct {
 
 // JobRepository defines operation with backup job
 type JobRepository interface {
+	ClaimForDispatch(context.Context, BackupType, uint) ([]*Job, error)
 	AddJob(context.Context, *Job) error
 	AddJobs(ctxIn context.Context, jobs []*Job) error
 	DeleteJob(context.Context, string) error
@@ -55,10 +57,13 @@ func (d *defaultJobRepository) GetByBackupIdAndSourceAndStatus(ctxIn context.Con
 	_, span := otel.Tracer("").Start(ctxIn, "GetByBackupIdAndSourceAndStatus")
 	defer span.End()
 	var jobs []*Job
-	err := d.storageService.DB().Model(&jobs).
+	if len(status) == 0 {
+		return nil, nil
+	}
+	err := preparationDB(ctxIn, d.storageService).ModelContext(ctxIn, &jobs).
 		Where("backup_id = ?", backupId).
 		Where("source = ?", source).
-		Where("status = ?", status).
+		Where("status IN (?)", pg.In(status)).
 		Where("audit_deleted_timestamp is null").
 		Select()
 	if err != nil {
@@ -87,7 +92,7 @@ func (d *defaultJobRepository) AddJob(ctxIn context.Context, job *Job) error {
 	_, span := otel.Tracer("").Start(ctxIn, "(*defaultJobRepository).AddJob")
 	defer span.End()
 
-	_, err := d.storageService.DB().Model(job).Insert()
+	_, err := preparationDB(ctxIn, d.storageService).ModelContext(ctxIn, job).Insert()
 	if err != nil {
 		return fmt.Errorf("error during executing add job statement: %s", err)
 	}
@@ -99,15 +104,11 @@ func (d *defaultJobRepository) AddJobs(ctxIn context.Context, jobs []*Job) error
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultJobRepository).AddJobs")
 	defer span.End()
 
-	return d.storageService.DB().RunInTransaction(ctx, func(tx *pg.Tx) error {
-		for _, job := range jobs {
-			_, err := tx.Model(job).Insert()
-			if err != nil {
-				return err
-			}
-		}
+	if len(jobs) == 0 {
 		return nil
-	})
+	}
+	_, err := preparationDB(ctx, d.storageService).ModelContext(ctx, &jobs).Insert()
+	return err
 }
 
 // DeleteJob remove job
@@ -143,6 +144,21 @@ func (d *defaultJobRepository) GetJob(ctxIn context.Context, jobID string) (*Job
 	return job, err
 }
 
+// The recovery picker, its page count and explicit restore points must
+// agree. BigQuery mirror jobs need a live revision of the same source.
+func recoverableJobs(q *orm.Query) *orm.Query {
+	return q.Where("j.status = ? AND j.audit_deleted_timestamp IS NULL", FinishedOk).
+		Where(`EXISTS (
+			SELECT 1 FROM backups b WHERE b.id = j.backup_id AND b.audit_deleted_timestamp IS NULL
+			AND (b.type IS DISTINCT FROM ? OR b.strategy IS DISTINCT FROM ? OR EXISTS (
+				SELECT 1 FROM source_metadata_jobs link
+				JOIN source_metadata sm ON sm.id = link.source_metadata_id
+				WHERE link.job_id = j.id AND sm.backup_id = j.backup_id AND sm.source = j.source
+				  AND sm.audit_deleted_timestamp IS NULL AND sm.operation IN (?, ?)
+			))
+		)`, BigQuery, Mirror, Add, Update)
+}
+
 // GetJobsForBackupID get all backup jobs
 func (d *defaultJobRepository) GetJobsForBackupID(ctxIn context.Context, backupID string, jobPage Page, status ...JobStatus) ([]*Job, error) {
 	_, span := otel.Tracer("").Start(ctxIn, "(*defaultJobRepository).GetJobsForBackupID")
@@ -151,12 +167,14 @@ func (d *defaultJobRepository) GetJobsForBackupID(ctxIn context.Context, backupI
 	var jobs []*Job
 	db := d.storageService.DB()
 
-	query := db.Model(&jobs).Where("backup_id = ?", backupID).Order("audit_created_timestamp DESC")
+	query := db.ModelContext(ctxIn, &jobs).Where("backup_id = ?", backupID).Order("audit_created_timestamp DESC", "id DESC")
 	if jobPage.Size != AllJobs {
 		offset := jobPage.Number * jobPage.Size
 		query = query.Offset(offset).Limit(jobPage.Size)
 	}
-	if len(status) > 0 {
+	if len(status) == 1 && status[0] == FinishedOk {
+		query = recoverableJobs(query)
+	} else if len(status) > 0 {
 		query = query.Where("status in (?)", pg.In(status))
 	}
 	err := query.Select()
@@ -171,9 +189,9 @@ func (d *defaultJobRepository) GetMostRecentJobForBackupID(ctxIn context.Context
 	defer span.End()
 
 	var jobs []*Job
-	db := d.storageService.DB()
+	db := preparationDB(ctxIn, d.storageService)
 
-	query := db.Model(&jobs).
+	query := db.ModelContext(ctxIn, &jobs).
 		Where("backup_id = ?", backupID).
 		Order("audit_created_timestamp DESC").
 		Order("audit_updated_timestamp DESC").
@@ -191,115 +209,119 @@ func (d *defaultJobRepository) GetMostRecentJobForBackupID(ctxIn context.Context
 	return jobs[0], err
 }
 
-// GetBackupRestoreJobs get restore jobs for a backup
+var (
+	ErrInvalidRestorePoint = errors.New("restore point is not a successful live job of this backup")
+	ErrIncompleteRestore   = errors.New("some sources have no recoverable export at this restore point")
+)
+
+// GetBackupRestoreJobs returns the last successful export per source. A partial
+// result is returned with ErrIncompleteRestore so callers can warn the operator.
 func (d *defaultJobRepository) GetBackupRestoreJobs(ctxIn context.Context, backupID, jobID string) ([]*Job, error) {
-	_, span := otel.Tracer("").Start(ctxIn, "(*defaultJobRepository).GetBackupRestoreJobs")
+	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultJobRepository).GetBackupRestoreJobs")
 	defer span.End()
-
-	var jobs []*Job
 	db := d.storageService.DB()
-
-	backup := new(Backup)
-	err := db.Model(backup).Where("id = ?", backupID).Select()
-	if err != nil {
-		logQueryError("GetBackup", err)
+	var strategy Strategy
+	if _, err := db.QueryOneContext(ctx, pg.Scan(&strategy), "SELECT strategy FROM backups WHERE id = ?", backupID); err != nil {
 		return nil, err
 	}
 
-	// For snapshot jobs
-	if backup.Strategy == Snapshot {
-		// Get the reference job's timestamp based on whether jobID is provided
-		var referenceTimestampQuery *orm.Query
-		if jobID == "" {
-			// When jobId is empty, get the most recent FinishedOk job's timestamp
-			referenceTimestampQuery = db.ModelContext(ctxIn, (*Job)(nil)).
-				Column("audit_created_timestamp").
-				Where("backup_id = ?", backupID).
-				Where("status = ?", FinishedOk).
-				Order("audit_created_timestamp DESC").
-				Limit(1)
-		} else {
-			// When jobId is provided, use its timestamp
-			referenceTimestampQuery = db.ModelContext(ctxIn, (*Job)(nil)).
-				Column("audit_created_timestamp").
-				Where("id = ?", jobID)
+	// "Until now" includes deletions recorded after the most recent export.
+	// An explicit job pins the cutoff to that job's preparation time.
+	var cutoff *time.Time
+	if jobID != "" {
+		var at time.Time
+		query := `SELECT j.audit_created_timestamp FROM jobs j WHERE j.id = ? AND j.backup_id = ?
+			AND j.status = ? AND j.audit_deleted_timestamp IS NULL`
+		if strategy == Mirror {
+			query = `SELECT sm.audit_created_timestamp FROM jobs j
+				JOIN source_metadata_jobs link ON link.job_id = j.id
+				JOIN source_metadata sm ON sm.id = link.source_metadata_id AND sm.backup_id = j.backup_id AND sm.source = j.source
+				WHERE j.id = ? AND j.backup_id = ? AND j.status = ? AND j.audit_deleted_timestamp IS NULL
+				  AND sm.audit_deleted_timestamp IS NULL AND sm.operation IN ('Add','Update')`
 		}
-
-		// Create the job_latest CTE
-		jobLatestQuery := db.ModelContext(ctxIn, (*Job)(nil)).
-			Column("source").
-			ColumnExpr("MAX(id) AS id").
-			Where("backup_id = ?", backupID).
-			Where("audit_created_timestamp <= (?)", referenceTimestampQuery).
-			Group("source")
-
-		// Main query with CTE and JOIN
-		err = db.ModelContext(ctxIn).
-			With("job_latest", jobLatestQuery).
-			TableExpr("job_latest jl").
-			Column("j.*").
-			Join("INNER JOIN jobs j USING (id)").
-			Where("j.audit_deleted_timestamp IS NULL").
-			Select(&jobs)
-
+		_, err := db.QueryOneContext(ctx, pg.Scan(&at), query, jobID, backupID, FinishedOk)
+		if errors.Is(err, pg.ErrNoRows) {
+			return nil, ErrInvalidRestorePoint
+		}
 		if err != nil {
-			return jobs, fmt.Errorf("error during executing GetBackupRestoreJobs statement for snapshot: %s", err)
+			return nil, err
 		}
-	} else if backup.Strategy == Mirror {
-		// To determine the jobs to restore for a backup we use a restore point which is defined by a jobID.
-		// If jobID is empty, we take the most recent FinishedOk job for the backup as restore point.
-		// If jobID is provided, we use it directly as restore point.
-		// Based on the restore point we determine the source_metadata entries which are relevant for the restore.
-		// We do this by first get the source_metadata associated with the job via a source_metadata_jobs lookup and selecting all preceding source_metadata entries for each source.
-		// For each source of the selected source_metadata we take the latest source_metadata.
-		// Finally, we get all jobs which are linked to those source_metadata entries and where the operation is not "Delete" so there is actually something to restore.
-
-		// Create the job_of_interest CTE based on whether jobID is provided
-		var jobOfInterestQuery *orm.Query
-		if jobID == "" {
-			// When jobId is empty, get the most recent FinishedOk job
-			jobOfInterestQuery = db.ModelContext(ctxIn, (*Job)(nil)).
-				Column("id").
-				Where("backup_id = ?", backupID).
-				Where("status = ?", FinishedOk).
-				Order("id DESC").
-				Limit(1)
-		} else {
-			// When jobId is provided, use it directly
-			jobOfInterestQuery = db.ModelContext(ctxIn).ColumnExpr("? as id", jobID)
-		}
-
-		// Create the source_metadata_jobs to source_metadata CTE
-		smjSmQuery := db.ModelContext(ctxIn).
-			TableExpr("source_metadata_jobs smj").
-			Column("sm.id", "sm.source").
-			Join("JOIN source_metadata sm ON smj.source_metadata_id >= sm.id").
-			Where("sm.backup_id = ?", backupID).
-			Where("smj.job_id IN (?)", jobOfInterestQuery)
-
-		// Create the latest source_metadata CTE
-		smLatestQuery := db.ModelContext(ctxIn).
-			TableExpr("smj_sm").
-			ColumnExpr("MAX(smj_sm.id) AS id").
-			Group("smj_sm.source")
-
-		err = db.ModelContext(ctxIn).
-			With("smj_sm", smjSmQuery).
-			With("sm_latest", smLatestQuery).
-			TableExpr("sm_latest sml").
-			Column("j.*").
-			Join("JOIN source_metadata sm ON sml.id = sm.id").
-			Join("JOIN source_metadata_jobs smj ON smj.source_metadata_id = sml.id").
-			Join("JOIN jobs j ON smj.job_id = j.id").
-			Where("sm.operation != ?", "Delete").        // remove deleted table/partition when the last operation was delete
-			Where("sm.audit_deleted_timestamp IS NULL"). // only keep recoverable entries
-			Select(&jobs)
-
-		if err != nil {
-			return jobs, fmt.Errorf("error during executing GetBackupRestoreJobs statement: %s", err)
-		}
+		cutoff = &at
 	}
 
+	var rows []*Job
+	var err error
+	switch strategy {
+	case Snapshot:
+		// Prefer a usable job to a newer failed or retired one. A source
+		// without any usable job is retained here to detect incomplete plans.
+		_, err = db.QueryContext(ctx, &rows, `
+			SELECT DISTINCT ON (source) * FROM jobs
+			WHERE backup_id = ? AND audit_created_timestamp <= COALESCE(?::timestamp, 'infinity')
+			ORDER BY source, (status = ? AND audit_deleted_timestamp IS NULL) DESC,
+			         audit_created_timestamp DESC, (id = ?) DESC, audit_updated_timestamp DESC NULLS LAST, id DESC
+		`, backupID, cutoff, FinishedOk, jobID)
+	case Mirror:
+		// A delete is a hard boundary even when the marker has since expired.
+		// A later failed recreation cannot resurrect the pre-deletion data.
+		_, err = db.QueryContext(ctx, &rows, `
+			WITH history AS (
+				SELECT sm.*, count(*) FILTER (WHERE operation = ?) OVER (
+					PARTITION BY source ORDER BY audit_created_timestamp DESC, id DESC
+				) AS later_deletes
+				FROM source_metadata sm
+				WHERE backup_id = ? AND audit_created_timestamp <= COALESCE(?::timestamp, 'infinity')
+			)
+			SELECT DISTINCT ON (h.source) j.* FROM history h
+			LEFT JOIN source_metadata_jobs link ON link.source_metadata_id = h.id
+			LEFT JOIN jobs j ON j.id = link.job_id AND j.backup_id = h.backup_id AND j.source = h.source
+				AND j.status = ? AND j.audit_deleted_timestamp IS NULL AND h.audit_deleted_timestamp IS NULL
+			WHERE h.later_deletes = 0 AND h.operation IN (?, ?)
+			ORDER BY h.source, (j.id IS NOT NULL) DESC, h.audit_created_timestamp DESC, (j.id = ?) DESC, h.id DESC
+		`, Delete, backupID, cutoff, FinishedOk, Add, Update, jobID)
+	default:
+		return nil, fmt.Errorf("unsupported restore strategy %q", strategy)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("selecting restore jobs: %w", err)
+	}
+	var jobs []*Job
+	for _, row := range rows {
+		if row.ID == "" || row.Status != FinishedOk || !row.DeletedTimestamp.IsZero() {
+			err = ErrIncompleteRestore
+			continue
+		}
+		jobs = append(jobs, row)
+	}
+	return jobs, err
+}
+
+// ClaimForDispatch leases eligible work in one statement. A crashed worker's
+// claims expire. Serialize transfers for one backup so a reused job cannot be
+// reconfigured while its previous execution is still running.
+func (d *defaultJobRepository) ClaimForDispatch(ctx context.Context, typ BackupType, limit uint) ([]*Job, error) {
+	var jobs []*Job
+	_, err := d.storageService.DB().QueryContext(ctx, &jobs, `
+ WITH candidates AS (
+  SELECT j.id FROM jobs j
+  JOIN backups b ON b.id=j.backup_id AND b.type=j.type
+  WHERE j.type=? AND j.status=? AND j.audit_deleted_timestamp IS NULL
+    AND b.status IN (?,?) AND b.audit_deleted_timestamp IS NULL
+    AND (j.dispatch_until IS NULL OR j.dispatch_until <= clock_timestamp())
+    AND (j.type <> ? OR NOT EXISTS (
+      SELECT 1 FROM jobs other WHERE other.backup_id=j.backup_id AND other.audit_deleted_timestamp IS NULL
+        AND (other.status IN (?,?) OR (other.status=? AND
+             (other.audit_created_timestamp, other.id) < (j.audit_created_timestamp, j.id)))
+    ))
+  ORDER BY j.audit_created_timestamp, j.id
+  LIMIT ? FOR UPDATE OF j SKIP LOCKED FOR SHARE OF b SKIP LOCKED
+ )
+ UPDATE jobs AS j SET dispatch_token=?, dispatch_until=clock_timestamp()+interval '15 minutes'
+ FROM candidates WHERE j.id=candidates.id
+ RETURNING j.*`, typ, NotScheduled, NotStarted, Prepared, CloudStorage, Scheduled, Pending, NotScheduled, limit, uuid.NewString())
+	if err != nil {
+		return nil, fmt.Errorf("claim %s jobs: %w", typ, err)
+	}
 	return jobs, nil
 }
 
@@ -379,32 +401,37 @@ func (d *defaultJobRepository) GetByStatusAndBefore(ctxIn context.Context, statu
 	return jobs, nil
 }
 
-// PatchJobStatus change job status
-func (d *defaultJobRepository) PatchJobStatus(ctxIn context.Context, jobPatcher JobPatch) error {
-	_, span := otel.Tracer("").Start(ctxIn, "(*defaultJobRepository).PatchJobStatus")
-	defer span.End()
+var ErrJobChanged = errors.New("job status or dispatch claim changed")
 
-	job := &Job{
-		Status: jobPatcher.Status,
-		ForeignJobID: ForeignJobID{
-			BigQueryID:     jobPatcher.ForeignJobID.BigQueryID,
-			CloudStorageID: jobPatcher.ForeignJobID.CloudStorageID,
-		},
-		EntityAudit: EntityAudit{
-			UpdatedTimestamp: time.Now(),
-		},
+// PatchJobStatus prevents an expired dispatcher or stale poll from overwriting
+// a more recent run. Only a confirmed quota retry advances the external job ID.
+func (d *defaultJobRepository) PatchJobStatus(ctx context.Context, patch JobPatch) error {
+	q := d.storageService.DB().ModelContext(ctx, (*Job)(nil)).
+		Set("status = ?", patch.Status).
+		Set("audit_updated_timestamp = clock_timestamp()").
+		Set("bigquery_extract_job_id = NULLIF(?, '')", patch.BigQueryID).
+		Set("cloudstorage_transfer_job_id = NULLIF(?, '')", patch.CloudStorageID).
+		Set("cloudstorage_transfer_operation_id = NULLIF(?, '')", patch.CloudStorageOperationID).
+		Set("dispatch_token = NULL").Set("dispatch_until = NULL").
+		Where("audit_deleted_timestamp IS NULL").Where("id = ?", patch.ID)
+	if patch.ExpectedStatus != "" {
+		q = q.Where("status = ?", patch.ExpectedStatus).Where("dispatch_generation = ?", patch.DispatchGeneration)
 	}
-
-	_, err := d.storageService.DB().Model(job).
-		Column("status", "audit_updated_timestamp", "bigquery_extract_job_id", "cloudstorage_transfer_job_id").
-		Where("audit_deleted_timestamp IS NULL").
-		Where("id = ?", jobPatcher.ID).
-		Update()
-
+	if patch.DispatchToken != "" {
+		q = q.Where("dispatch_token = ? AND dispatch_until > clock_timestamp()", patch.DispatchToken)
+	} else {
+		q = q.Where("dispatch_token IS NULL")
+	}
+	if patch.ExpectedStatus == FinishedQuotaError && patch.Status == NotScheduled {
+		q = q.Set("dispatch_generation = dispatch_generation + 1")
+	}
+	result, err := q.Update()
 	if err != nil {
-		return fmt.Errorf("error during executing updating job statement: %s", err)
+		return fmt.Errorf("update job %s: %w", patch.ID, err)
 	}
-
+	if result.RowsAffected() == 0 && (patch.ExpectedStatus != "" || patch.DispatchToken != "") {
+		return ErrJobChanged
+	}
 	return nil
 }
 
@@ -490,19 +517,6 @@ func (d *defaultJobRepository) GetRecoverableJobCountForBackupID(ctxIn context.C
 	_, span := otel.Tracer("").Start(ctxIn, "(*defaultJobRepository).GetRecoverableJobCountForBackupID")
 	defer span.End()
 
-	var result int
-
-	err := d.storageService.DB().
-		Model((*Job)(nil)).
-		ColumnExpr("count(*) AS count").
-		Where("backup_id = ?", backupID).
-		Where("status = ?", FinishedOk).
-		Where("audit_deleted_timestamp IS NULL").
-		Select(&result)
-
-	if err != nil {
-		return -1, err
-	}
-
-	return result, nil
+	query := d.storageService.DB().ModelContext(ctxIn, (*Job)(nil)).Where("j.backup_id = ?", backupID)
+	return recoverableJobs(query).Count()
 }

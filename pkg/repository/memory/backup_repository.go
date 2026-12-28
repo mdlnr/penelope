@@ -17,17 +17,16 @@ type BackupRepository struct {
 func (r *BackupRepository) MarkTrashcanCleanup(_ context.Context, id string, status repository.TrashcanCleanup) error {
 	for _, backup := range r.backups {
 		if backup.ID == id {
-			backup.TrashcanCleanup = status
-			return nil
+			return backup.TransitionTrashcanCleanup(status, time.Now().UTC())
 		}
 	}
-	return nil
+	return fmt.Errorf("backup %s not found", id)
 }
 
 func (r *BackupRepository) GetBackupsByCleanupTrashcanStatus(_ context.Context, status repository.TrashcanCleanupStatus) ([]*repository.Backup, error) {
 	var backups []*repository.Backup
 	for _, backup := range r.backups {
-		if backup.TrashcanCleanup.Status == status {
+		if backup.SupportsTrashcan() && backup.TrashcanCleanup.Status == status {
 			backups = append(backups, backup)
 		}
 	}
@@ -42,38 +41,39 @@ func (r *BackupRepository) UpdateBackup(ctxIn context.Context, updateFields repo
 		if backup.ID != updateFields.BackupID {
 			continue
 		}
-		if updateFields.Status != "" && updateFields.Status != backup.Status {
-			backup.Status = updateFields.Status
+		if updateFields.ExpectedStatus != "" && backup.Status != updateFields.ExpectedStatus {
+			return fmt.Errorf("backup status changed")
 		}
-		if repository.BigQuery == backup.Type {
-			backup.Table = updateFields.Table
+		if updateFields.ExpectedSnapshotTTL != nil && backup.SnapshotOptions.LifetimeInDays != *updateFields.ExpectedSnapshotTTL {
+			return fmt.Errorf("backup retention changed")
 		}
-		if updateFields.SnapshotFrequency > 0 {
-			backup.FrequencyInHours = updateFields.SnapshotFrequency
-		}
-		if repository.CloudStorage == backup.Type {
-			backup.IncludePath = updateFields.IncludePath
-			backup.ExcludePath = updateFields.ExcludePath
-		}
-		if backup.Strategy == repository.Snapshot {
-			backup.FrequencyInHours = updateFields.SnapshotFrequency
-		}
+		updateFields.ApplyTo(backup)
 		return nil
 	}
 	return fmt.Errorf("backup %s not found", updateFields.BackupID)
 }
 
-// GetBigQueryOneShotSnapshots return backups that are BigQuery with strategy Snapshot
-func (r *BackupRepository) GetBigQueryOneShotSnapshots(ctxIn context.Context, status repository.BackupStatus) (backups []*repository.Backup, err error) {
-	_, span := otel.Tracer("").Start(ctxIn, "(*BackupRepository).GetBigQueryOneShotSnapshots")
+// GetOneShotSnapshots returns one-shot backups of either type
+func (r *BackupRepository) GetOneShotSnapshots(ctxIn context.Context, status repository.BackupStatus) (backups []*repository.Backup, err error) {
+	_, span := otel.Tracer("").Start(ctxIn, "(*BackupRepository).GetOneShotSnapshots")
 	defer span.End()
 
 	for _, backup := range r.backups {
-		if backup.Strategy == repository.Snapshot && backup.SnapshotOptions.FrequencyInHours == 0 {
+		if backup.Status == status && backup.IsOneshot() && backup.DeletedTimestamp.IsZero() {
 			backups = append(backups, backup)
 		}
 	}
 	return backups, err
+}
+
+func (r *BackupRepository) PrepareJobs(ctx context.Context, b *repository.Backup, slot time.Time, write func(context.Context) error) error {
+	if !b.CanSchedule() || (b.IsOneshot() && (b.Status == repository.Prepared || !b.LastScheduledTime.IsZero())) {
+		return nil
+	}
+	if err := write(ctx); err != nil {
+		return err
+	}
+	return r.UpdateLastScheduledTime(ctx, b.ID, slot.UTC().Truncate(time.Hour), repository.Prepared)
 }
 
 // UpdateLastCleanupTime is not implemented
@@ -175,7 +175,7 @@ func (r *BackupRepository) UpdateLastScheduledTime(ctxIn context.Context, backup
 	if err != nil {
 		return err
 	}
-	b.LastScheduledTime = time.Now().UTC()
+	b.LastScheduledTime = lastScheduledTime
 	b.Status = status
 	return nil
 }
@@ -227,7 +227,7 @@ func (r *BackupRepository) GetScheduledBackups(ctxIn context.Context, backupType
 	defer span.End()
 
 	for _, b := range r.backups {
-		if b.Type == backupType {
+		if b.Type == backupType && b.CanSchedule() {
 			backups = append(backups, b)
 		}
 	}

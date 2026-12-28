@@ -27,6 +27,7 @@ export type { SourceProject } from './models/SourceProject';
 export type { TargetOptions } from './models/TargetOptions';
 export { TrashcanCleanupStatus } from './models/TrashcanCleanupStatus';
 export type { UpdateRequest } from './models/UpdateRequest';
+export type { UpdateResponse } from './models/UpdateResponse';
 export type { UserResponse } from './models/UserResponse';
 
 export { DefaultService } from './services/DefaultService';

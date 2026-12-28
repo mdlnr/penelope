@@ -2,8 +2,13 @@ package gcs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
 	"github.com/ottogroup/penelope/pkg/config"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/repository"
@@ -12,9 +17,6 @@ import (
 	gimpersonate "google.golang.org/api/impersonate"
 	"google.golang.org/api/option"
 	"google.golang.org/api/storagetransfer/v1"
-	"net/http"
-	"reflect"
-	"time"
 )
 
 // TransferJobHandler represent api to deal with transfer jobs
@@ -36,7 +38,7 @@ func NewTransferJobHandler(ctxIn context.Context, tokenSourceProvider impersonat
 	return &TransferJobHandler{client: storageClient, targetPrincipalProvider: tokenSourceProvider}, nil
 }
 
-// Close terminates terminates all resources in use
+// Close terminates all resources in use
 func (t *TransferJobHandler) Close(ctxIn context.Context) {
 	t.client.Close(ctxIn)
 }
@@ -73,84 +75,96 @@ func (t *TransferJobHandler) createClient(ctxIn context.Context, targetProjectID
 	return storageTransferService, nil
 }
 
-// ReuseTransferJob takes a StorageTransferJob with the id transferJobID, patches (changes) the configuration so it meets
-// the given backup specification and then starts a run.
-func (t *TransferJobHandler) ReuseTransferJob(ctxIn context.Context, srcProjectID, targetProjectID, srcBucket, targetBucket string, includePath, excludePath []string, transferJobID repository.TransferJobID) (string, error) {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*TransferJobHandler).ReuseTransferJob")
-	defer span.End()
-
-	storageTransferService, err := t.createClient(ctx, targetProjectID)
+// StartTransfer records the exact operation, not just the reusable job name.
+func (t *TransferJobHandler) StartTransfer(ctx context.Context, b *repository.Backup, job *repository.Job) (repository.ForeignJobID, error) {
+	svc, err := t.createClient(ctx, b.TargetProject)
 	if err != nil {
-		return "", fmt.Errorf("failed to create new oauth2 client: %s", err)
+		return repository.ForeignJobID{}, err
 	}
-
-	// Check if the job for reuse exists.
-	reusableJob, err := storageTransferService.TransferJobs.Get(transferJobID.String(), targetProjectID).Do()
-	if err != nil {
-		return "", fmt.Errorf("error reusing transfer job: %s", err)
-	}
-	// If the projectID does not match, it is not possible to patch the job, because changing the projectID is not allowed.
-	if reusableJob.ProjectId != targetProjectID {
-		return "", fmt.Errorf("error reusing transfer job because its target project id %s differs from the configured %s", reusableJob.ProjectId, targetProjectID)
-	}
-
-	// Leave the targetProjectID blank, otherwise there is an API error.
-	rb := newTransferJobObject(srcProjectID, srcBucket, "", targetBucket, includePath, excludePath)
-
-	resp, err := storageTransferService.TransferJobs.Patch(transferJobID.String(), &storagetransfer.UpdateTransferJobRequest{
-		ProjectId:                  targetProjectID,
-		TransferJob:                rb,
-		UpdateTransferJobFieldMask: "transfer_spec,status,description",
-	}).Context(ctx).Do()
-
-	if err != nil {
-		return "", fmt.Errorf("error reusing transfer job: %s", err)
-	}
-
-	_, err = storageTransferService.TransferJobs.Run(transferJobID.String(), &storagetransfer.RunTransferJobRequest{
-		ProjectId: targetProjectID,
-	}).Context(ctx).Do()
-
-	if err != nil {
-		return "", fmt.Errorf("error starting run for re-used transfer job: %s", err)
-	}
-
-	return resp.Name, nil
+	return startTransfer(ctx, svc, b, job)
 }
 
-// CreateTransferJob create new transfer job
-func (t *TransferJobHandler) CreateTransferJob(ctxIn context.Context, srcProjectID, targetProjectID, srcBucket, targetBucket string, includePath, excludePath []string) (string, error) {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*TransferJobHandler).CreateTransferJob")
-	defer span.End()
-
-	storageTransferService, err := t.createClient(ctx, targetProjectID)
-	if err != nil {
-		return "", fmt.Errorf("failed to create new oauth2 client: %s", err)
+func startTransfer(ctx context.Context, svc *storagetransfer.Service, b *repository.Backup, job *repository.Job) (repository.ForeignJobID, error) {
+	empty := repository.ForeignJobID{}
+	config := newTransferJobObject(b.Bucket, b.TargetProject, b.Sink, b.IncludePath, b.ExcludePath)
+	// Run has no request ID. Store the local execution and prior operation on
+	// the remote job before invoking it. After an ambiguous response a retry can
+	// adopt the new operation instead of starting another transfer.
+	marker := fmt.Sprintf("Penelope job %s; previous operation: ", job.ID)
+	name := job.CloudStorageID.String()
+	if name != "" {
+		remote, err := svc.TransferJobs.Get(name, b.TargetProject).Context(ctx).Do()
+		if err != nil && !hasHTTPCode(err, http.StatusNotFound) {
+			return empty, fmt.Errorf("read transfer job: %w", err)
+		}
+		if remote == nil || remote.ProjectId != b.TargetProject || remote.Status == "DELETED" {
+			name = ""
+		} else if previous, ours := strings.CutPrefix(remote.Description, marker); ours {
+			if remote.LatestOperationName != "" && remote.LatestOperationName != previous {
+				return transferIDs(name, remote.LatestOperationName), nil
+			}
+		} else {
+			config.Description = marker + remote.LatestOperationName
+			config.ProjectId = ""
+			_, err = svc.TransferJobs.Patch(name, &storagetransfer.UpdateTransferJobRequest{
+				ProjectId:                  b.TargetProject,
+				TransferJob:                config,
+				UpdateTransferJobFieldMask: "transferSpec,status,description",
+			}).Context(ctx).Do()
+			if err != nil {
+				return empty, fmt.Errorf("update transfer job: %w", err)
+			}
+		}
 	}
-
-	rb := newTransferJobObject(srcProjectID, srcBucket, targetProjectID, targetBucket, includePath, excludePath)
-
-	resp, err := storageTransferService.TransferJobs.Create(rb).Context(ctx).Do()
-	if err != nil {
-		return "", fmt.Errorf("error creation transfer job: %s", err)
+	if name == "" {
+		// Named jobs and explicit runs avoid a second automatic transfer on retry.
+		config.Name = "transferJobs/penelope-" + job.ID
+		config.Description = marker
+		remote, err := svc.TransferJobs.Create(config).Context(ctx).Do()
+		if hasHTTPCode(err, http.StatusConflict) {
+			conflict := err
+			remote, err = svc.TransferJobs.Get(config.Name, b.TargetProject).Context(ctx).Do()
+			if err != nil {
+				return empty, fmt.Errorf("%w (could not verify existing transfer job %s: %v)", conflict, config.Name, err)
+			}
+			if remote.Description != marker || remote.ProjectId != b.TargetProject {
+				return empty, fmt.Errorf("transfer job %s belongs to a different execution", config.Name)
+			}
+			if remote.LatestOperationName != "" {
+				return transferIDs(config.Name, remote.LatestOperationName), nil
+			}
+		}
+		if err != nil {
+			return empty, fmt.Errorf("create transfer job: %w", err)
+		}
+		name = remote.Name
+		if name == "" {
+			return empty, fmt.Errorf("transfer response has no job name")
+		}
 	}
-
-	return resp.Name, nil
+	op, err := svc.TransferJobs.Run(name, &storagetransfer.RunTransferJobRequest{ProjectId: b.TargetProject}).Context(ctx).Do()
+	if err != nil {
+		return transferIDs(name, ""), fmt.Errorf("start transfer %s: %w", name, err)
+	}
+	if !strings.HasPrefix(op.Name, "transferOperations/") {
+		return transferIDs(name, ""), fmt.Errorf("transfer %s returned no operation name", name)
+	}
+	return transferIDs(name, op.Name), nil
 }
 
-func newTransferJobObject(srcProjectID string, srcBucket string, targetProjectID string, targetBucket string, includePath []string, excludePath []string) *storagetransfer.TransferJob {
-	appProjectID := config.GCPProjectId.GetOrDefault("")
-	description := fmt.Sprintf("Job to transfer %s:%s to %s:%s. Triggered by BackupApp in project %s", srcProjectID, srcBucket, targetProjectID, targetBucket, appProjectID)
+func transferIDs(name, operation string) repository.ForeignJobID {
+	return repository.ForeignJobID{CloudStorageID: repository.TransferJobID(name), CloudStorageOperationID: operation}
+}
 
-	now := time.Now()
+func hasHTTPCode(err error, code int) bool {
+	var apiErr *googleapi.Error
+	return errors.As(err, &apiErr) && apiErr.Code == code
+}
+
+func newTransferJobObject(srcBucket string, targetProjectID string, targetBucket string, includePath []string, excludePath []string) *storagetransfer.TransferJob {
 	rb := &storagetransfer.TransferJob{
-		ProjectId:   targetProjectID,
-		Description: description,
-		Status:      "ENABLED",
-		Schedule: &storagetransfer.Schedule{
-			ScheduleStartDate: &storagetransfer.Date{Year: int64(now.Year()), Month: int64(now.Month()), Day: int64(now.Day())},
-			ScheduleEndDate:   &storagetransfer.Date{Year: int64(now.Year()), Month: int64(now.Month()), Day: int64(now.Day())},
-		},
+		ProjectId: targetProjectID,
+		Status:    "ENABLED",
 		TransferSpec: &storagetransfer.TransferSpec{
 			GcsDataSink: &storagetransfer.GcsData{
 				BucketName: targetBucket,
@@ -172,36 +186,113 @@ func newTransferJobObject(srcProjectID string, srcBucket string, targetProjectID
 	return rb
 }
 
-// GetStatusOfJob return actual status of transfer job
-func (t *TransferJobHandler) GetStatusOfJob(ctxIn context.Context, targetProjectID, name string) (TransferJobState, error) {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*TransferJobHandler).GetStatusOfJob")
-	defer span.End()
+// GetStatusOfJob returns the latest operation for callers without a persisted run.
+func (t *TransferJobHandler) GetStatusOfJob(ctx context.Context, project, name string) (TransferJobState, error) {
+	return t.GetRunStatus(ctx, project, &repository.Job{ForeignJobID: transferIDs(name, "")})
+}
 
-	storageTransferService, err := t.createClient(ctx, targetProjectID)
+func (t *TransferJobHandler) GetRunStatus(ctx context.Context, project string, job *repository.Job) (TransferJobState, error) {
+	svc, err := t.createClient(ctx, project)
 	if err != nil {
 		return StateUnspecified, err
 	}
+	return transferRunStatus(ctx, svc, project, job)
+}
 
-	filterValue := fmt.Sprintf(`{"project_id" : "%s", "job_names" : ["%s"]}`, targetProjectID, name)
-	fields := []googleapi.Field{"operations.done", "operations.response", "operations.error"}
-	operations, err := storageTransferService.TransferOperations.List("transferOperations", filterValue).Fields(fields...).Do()
-	if err != nil {
-		return StateUnspecified, fmt.Errorf("error listing transfer operations: %s", err)
-	}
-
-	if operations == nil || reflect.ValueOf(operations).IsNil() {
-		return Pending, nil
-	}
-
-	for _, operation := range operations.Operations {
-		if !operation.Done {
-			if operation.Error != nil && operation.Error.Message != "" {
-				return Failed, fmt.Errorf("transfer operation finished in failed state: %s", operation.Error.Message)
-			}
+func transferRunStatus(ctx context.Context, svc *storagetransfer.Service, project string, job *repository.Job) (TransferJobState, error) {
+	name := job.CloudStorageID.String()
+	if id := job.CloudStorageOperationID; id != "" {
+		op, err := svc.TransferOperations.Get(id).Context(ctx).Do()
+		if hasHTTPCode(err, http.StatusNotFound) {
 			return Pending, nil
 		}
+		if err != nil {
+			return StateUnspecified, fmt.Errorf("read transfer operation %s: %w", id, err)
+		}
+		if op.Name != id {
+			return Pending, nil
+		}
+		return operationStatus(op, name)
 	}
+	// Pre-migration transfers only have a job name. Never use an operation
+	// older than the local job, or infer success from an empty page.
+	filter, err := json.Marshal(map[string]any{"project_id": project, "job_names": []string{name}})
+	if err != nil {
+		return StateUnspecified, err
+	}
+	var selected *storagetransfer.Operation
+	var selectedTime time.Time
+	err = svc.TransferOperations.List("transferOperations", string(filter)).Pages(ctx, func(page *storagetransfer.ListOperationsResponse) error {
+		for _, op := range page.Operations {
+			if op == nil {
+				continue
+			}
+			meta, err := operationMetadata(op)
+			if err != nil {
+				return err
+			}
+			if meta.TransferJobName != "" && meta.TransferJobName != name {
+				continue
+			}
+			started, err := time.Parse(time.RFC3339Nano, meta.StartTime)
+			if !job.CreatedTimestamp.IsZero() && (err != nil || started.Before(job.CreatedTimestamp)) {
+				continue
+			}
+			if selected == nil || (!job.CreatedTimestamp.IsZero() && started.Before(selectedTime)) || (job.CreatedTimestamp.IsZero() && started.After(selectedTime)) {
+				selected, selectedTime = op, started
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return StateUnspecified, fmt.Errorf("list transfer operations: %w", err)
+	}
+	if selected == nil {
+		return Pending, nil
+	}
+	return operationStatus(selected, name)
+}
 
+func operationMetadata(op *storagetransfer.Operation) (storagetransfer.TransferOperation, error) {
+	var meta storagetransfer.TransferOperation
+	if len(op.Metadata) > 0 {
+		if err := json.Unmarshal(op.Metadata, &meta); err != nil {
+			return meta, fmt.Errorf("decode transfer metadata: %w", err)
+		}
+	}
+	return meta, nil
+}
+
+func operationStatus(op *storagetransfer.Operation, jobName string) (TransferJobState, error) {
+	if op.Error != nil {
+		return Failed, fmt.Errorf("transfer %s failed (%d): %s", op.Name, op.Error.Code, op.Error.Message)
+	}
+	meta, err := operationMetadata(op)
+	if err != nil {
+		return StateUnspecified, err
+	}
+	if meta.TransferJobName != "" && meta.TransferJobName != jobName {
+		return StateUnspecified, fmt.Errorf("operation %s belongs to another transfer", op.Name)
+	}
+	switch meta.Status {
+	case "FAILED", "ABORTED":
+		return Failed, fmt.Errorf("transfer %s ended with %s", op.Name, meta.Status)
+	case "SUCCESS":
+	default:
+		return Pending, nil
+	}
+	if !op.Done {
+		return Pending, nil
+	}
+	for _, failure := range meta.ErrorBreakdowns {
+		if failure != nil && failure.ErrorCount > 0 && failure.ErrorCode != "OK" {
+			return Failed, fmt.Errorf("transfer %s completed with %d errors (%s)", op.Name, failure.ErrorCount, failure.ErrorCode)
+		}
+	}
+	if c := meta.Counters; c != nil && (c.ObjectsFromSourceFailed > 0 || c.BytesFromSourceFailed > 0 ||
+		c.ObjectsFailedToDeleteFromSink > 0 || c.BytesFailedToDeleteFromSink > 0) {
+		return Failed, fmt.Errorf("transfer %s completed with failed objects", op.Name)
+	}
 	return Done, nil
 }
 
@@ -216,7 +307,7 @@ func (t *TransferJobHandler) DeleteTransferJob(ctxIn context.Context, targetProj
 		return fmt.Errorf("failed to create new oauth2 client: %s", err)
 	}
 
-	_, err = storageTransferService.TransferJobs.Delete(transferJobID, targetProjectID).Do()
+	_, err = storageTransferService.TransferJobs.Delete(transferJobID, targetProjectID).Context(ctx).Do()
 	var googleAPIErr *googleapi.Error
 	if errors.As(err, &googleAPIErr) && googleAPIErr.Code == http.StatusNotFound {
 		return nil

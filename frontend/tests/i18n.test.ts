@@ -63,7 +63,7 @@ it("localizes display, pluralization and search without changing request fields 
   expect(t("selection.delete", 1)).toBe("1 Backup löschen?");
   expect(t("selection.delete", 2)).toBe("2 Backups löschen?");
   expect(formatCost(1234.56, "EUR")).toMatch(/^1\.234,56\s€$/);
-  expect(storageEstimate(draft, [{ size_in_bytes: 1.5 * 2 ** 30 }]).size).toBe("1,5 GiB");
+  expect(storageEstimate([{ size_in_bytes: 1.5 * 2 ** 30 }]).size).toBe("1,5 GiB");
   const instant = "2026-03-29T01:30:00Z";
   expect(formatBackupTime(instant)).toBe(
     new Intl.DateTimeFormat("de", { dateStyle: "medium", timeStyle: "medium" }).format(new Date(instant)),

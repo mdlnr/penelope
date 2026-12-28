@@ -1,0 +1,6 @@
+- project: test-penelope
+  availability_class: A1
+  data_owner: test@example.com
+- project: test-project
+  availability_class: A2
+  data_owner: test@example.com

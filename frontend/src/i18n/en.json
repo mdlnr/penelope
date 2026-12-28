@@ -89,7 +89,7 @@
     "view": "View details",
     "viewFor": "View details for {name}",
     "editFor": "Edit backup {name}",
-    "readOnly": "Deleted backups are read-only",
+    "readOnly": "Backups marked for deletion or deleted are read-only",
     "native": "Native snapshot",
     "hourly": "Hourly",
     "once": "Once",
@@ -106,7 +106,10 @@
     "Paused": "Paused",
     "ToDelete": "Pending deletion",
     "BackupDeleted": "Deleted",
-    "BackupSourceDeleted": "Source deleted"
+    "BackupSourceDeleted": "Source deleted",
+    "Provisioning": "Setting up destination",
+    "Failed": "Failed",
+    "Incomplete": "Incomplete"
   },
   "selection": {
     "actions": "Selected backup actions",
@@ -114,10 +117,8 @@
     "selected": "{count} selected",
     "keep": "Keep selected backups by status",
     "one": "Keep one status",
-    "choose": "Choose one status to enable bulk actions.",
+    "choose": "Choose a status to pause or resume a group.",
     "delete": "Delete {count} backup? | Delete {count} backups?",
-    "immediate": "This backup hasn’t started and will be deleted immediately. | These backups haven’t started and will be deleted immediately.",
-    "mixed": "Backups that haven’t started are deleted immediately. The others will be marked for deletion.",
     "marked": "This backup will be marked for deletion. | These backups will be marked for deletion.",
     "deletion": "Deletion requested for {subject}",
     "paused": "{subject} paused",
@@ -157,7 +158,8 @@
     "info": "Backup information",
     "detailsTab": "Details",
     "jobsTab": "Jobs",
-    "evaluationTab": "Costs & checks"
+    "evaluationTab": "Costs & checks",
+    "provisioning": "Backup saved. Destination setup will retry automatically."
   },
   "details": {
     "tables": "Tables",
@@ -176,7 +178,8 @@
     "disabled": "Disabled",
     "updated": "Updated",
     "scheduled": "Last scheduled",
-    "lastScheduled": "Last scheduled {date}"
+    "lastScheduled": "Last scheduled {date}",
+    "sourceLocation": "Same location as the source dataset"
   },
   "cleanup": {
     "title": "Trashcan cleanup",
@@ -219,12 +222,10 @@
     "goal": "your {hours}-hour RPO",
     "rpo": "the recovery point objective (RPO)",
     "help": "Set the hours between snapshots. Choose an interval no longer than {goal} and allow time for each backup to finish.",
-    "minimum": "Minimum 1 day.",
     "noExpiry": "0 disables automatic expiry.",
     "misses": "The snapshot interval exceeds your RPO of {hours} h."
   },
   "retention": {
-    "positive": "Enter a whole number of days, at least 1.",
     "unlimited": "Enter whole days or use 0 for no expiry.",
     "expires": "expires after {count} day | expires after {count} days",
     "noLimit": "has no age limit",
@@ -245,7 +246,6 @@
     "conflicts": "Conflicting filters",
     "resetFilters": "Changing the source clears these filters.",
     "example": "Optional, e.g. Before migration",
-    "descriptionRequired": "An existing description cannot be cleared.",
     "tables": "Table selection",
     "paths": "Path selection",
     "archive": "Archive after (days)",
@@ -273,7 +273,7 @@
     "archiveWarning": "Files expire after {count} day. To archive them first, use a delay shorter than the retention period. | Files expire after {count} days. To archive them first, use a delay shorter than the retention period.",
     "native": "Use native BigQuery table snapshots",
     "nativeHint": "Keep snapshots in BigQuery instead of exporting tables to Cloud Storage. You can’t change this choice later.",
-    "nativeNote": "In the backup project, snapshots use the same dataset name{dataset} and location as the source.",
+    "nativeNote": "Snapshots of the source dataset{dataset} use a separate dataset in the backup project at the source location.",
     "noStorage": "No storage classes or regions are available.",
     "retryStorage": "Retry storage options",
     "storageHelp": "Choose the initial storage class based on how often you expect to read the backup. Nearline, Coldline and Archive suit increasingly rare access and can incur early deletion charges.",
@@ -333,14 +333,14 @@
     "table": "Table",
     "wholeBucket": "The estimate uses the size of the whole bucket. Path filters do not affect it.",
     "selectedTables": "The estimate uses the current size of the selected tables.",
-    "wholeDataset": "The estimate uses the size of the whole dataset, including any excluded tables.",
-    "month": "Month",
+    "wholeDataset": "The estimate uses the current dataset size after table exclusions.",
+    "month": "30-day month",
     "monthlyStorage": "Monthly storage estimates",
-    "transfer": "Transfer per full backup",
     "missingCurrency": "Some estimates have no currency code.",
     "how": "How costs are estimated",
-    "writes": "Additional writes can increase costs.",
-    "range": "The transfer range uses {low} to {high} per GiB. It is separate from the storage estimate."
+    "writes": "Each month covers 30 days. Estimates assume full snapshots or a stable mirror copy replaced on expiry. Network transfer, operations, soft delete and future data changes are excluded.",
+    "sourceMissing": "Cost estimates require an available source.",
+    "forecastTotal": "Storage over 12 months"
   },
   "checks": {
     "error": "Could not check backup compliance.",

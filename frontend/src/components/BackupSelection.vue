@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import SourceName from "@/components/SourceName.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
-import { backupError, isActive, sourceName, statusLabels } from "@/helpers/backups";
+import { backupError, canDeleteBackup, canResumeBackup, isActive, sourceName, statusLabels } from "@/helpers/backups";
 import { t } from "@/i18n";
 import { type Backup, BackupStatus, DefaultService } from "@/models/api";
 import Notification from "@/models/notification";
@@ -17,13 +17,10 @@ const notifications = useNotificationsStore();
 const showDelete = ref(false);
 const actions = ref<HTMLElement>();
 const selectedCount = computed(() => selected.value.length);
-const canResume = computed(() => selected.value.every((backup) => backup.status === BackupStatus.PAUSED));
+const canResume = computed(() => selected.value.every(canResumeBackup));
 const canPause = computed(() => selected.value.every(isActive));
-const canDelete = computed(() =>
-  selected.value.every((backup) => isActive(backup) || backup.status === BackupStatus.FINISHED),
-);
-
-const mixed = computed(() => !canResume.value && !canPause.value && !canDelete.value);
+const canDelete = computed(() => selected.value.every(canDeleteBackup));
+const mixed = computed(() => !canResume.value && !canPause.value && groups.value.length > 1);
 const groups = computed(() =>
   Object.entries(statusLabels.value).flatMap(([value, name]) => {
     const count = selected.value.filter((row) => row.status === value).length;
@@ -36,14 +33,9 @@ async function keepGroup(status?: string) {
   await nextTick();
   actions.value?.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
 }
-const deleteMessage = computed(() => {
-  const count = selected.value.filter((row) => row.status === BackupStatus.NOT_STARTED).length;
-  if (count === selectedCount.value) return t("selection.immediate", count);
-  if (count) return t("selection.mixed");
-  return t("selection.marked", selectedCount.value);
-});
+const deleteMessage = computed(() => t("selection.marked", selectedCount.value));
 async function changeStatus(next: BackupStatus) {
-  if (!selectedCount.value || updating.value) return;
+  if (!selectedCount.value || updating.value || selected.value.some(({ id }) => !id)) return;
   const items = selected.value;
   updating.value = true;
   // Keep a full page of 100 backups from issuing 100 simultaneous requests.
@@ -52,7 +44,7 @@ async function changeStatus(next: BackupStatus) {
   for (let offset = 0; offset < items.length; offset += batchSize) {
     const batch = items.slice(offset, offset + batchSize);
     const results = await Promise.allSettled(
-      batch.map(({ id }) => DefaultService.patchBackups({ backup_id: id, status: next })),
+      batch.map(({ id }) => DefaultService.patchBackups({ backup_id: id!, status: next })),
     );
     results.forEach((result, index) => {
       if (result.status === "rejected") failures.push({ row: batch[index], reason: result.reason });
@@ -105,8 +97,7 @@ async function changeStatus(next: BackupStatus) {
         :aria-label="t('selection.clear')"
         @click="selected = []"
       >
-        <span role="status">{{ t("selection.selected", selectedCount) }}</span
-        ><X aria-hidden="true" />
+        <span role="status">{{ t("selection.selected", selectedCount) }}</span><X aria-hidden="true" />
       </UiButton>
       <UiSelect
         v-if="mixed"
@@ -116,17 +107,19 @@ async function changeStatus(next: BackupStatus) {
         :options="groups"
         @update:model-value="keepGroup"
       />
-      <div v-else ref="actions" class="flex gap-2">
+      <div ref="actions" class="flex gap-2">
         <UiButton
+          v-if="!mixed"
           variant="outline"
           size="sm"
           :disabled="updating || !canResume"
-          :loading="updating && canResume"
+          :loading="updating && canResume && !showDelete"
           @click="changeStatus(BackupStatus.NOT_STARTED)"
         >
           <Play v-if="!updating || !canResume" aria-hidden="true" />{{ t("common.resume") }}
         </UiButton>
         <UiButton
+          v-if="!mixed"
           variant="outline"
           size="sm"
           :disabled="updating || !canPause"

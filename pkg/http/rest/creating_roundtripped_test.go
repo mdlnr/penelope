@@ -3,19 +3,21 @@ package rest
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+
 	"github.com/ottogroup/penelope/pkg/http/auth"
 	"github.com/ottogroup/penelope/pkg/http/auth/model"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/http/mock"
 	"github.com/ottogroup/penelope/pkg/provider"
+	"github.com/ottogroup/penelope/pkg/repository"
 	"github.com/ottogroup/penelope/pkg/requestobjects"
 	"github.com/ottogroup/penelope/pkg/secret"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"testing"
 )
 
 func restAPIFactoryWithRealFactory(t *testing.T, principalRoleBindings []model.ProjectRoleBinding, backupProvider provider.SinkGCPProjectProvider, tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, sourceGCPProjectProvider provider.SourceGCPProjectProvider) *httptest.Server {
@@ -65,21 +67,44 @@ func TestCreateSnapshotRequestOneShot(t *testing.T) {
 		RecoveryTimeObjective:  22,
 	}
 
-	resp, responseBody := post(t, s, buildBackupRequestPath(), body)
-	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+	repo, err := repository.NewBackupRepository(t.Context(), secret.NewEnvSecretProvider())
+	require.NoError(t, err)
+	for _, status := range []repository.BackupStatus{repository.NotStarted, repository.Provisioning} {
+		t.Run(status.String(), func(t *testing.T) {
+			if status == repository.Provisioning {
+				httpMockHandler.Register(mock.NewMockedHTTPRequest("POST", "/storage/v1/b",
+					"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n"+`{"error":{"code":403,"message":"bucket creation denied"}}`))
+				defer httpMockHandler.Register(mock.SinkCreatedHTTPpMock)
+			}
+			resp, responseBody := post(t, s, buildBackupRequestPath(), body)
+			require.Equal(t, http.StatusCreated, resp.StatusCode, responseBody)
+			var entity requestobjects.BackupResponse
+			require.NoError(t, json.Unmarshal(responseBody, &entity))
+			require.NotEmpty(t, entity.ID)
+			t.Cleanup(func() { require.NoError(t, deleteBackup(entity.ID)) })
+			require.NotEmpty(t, entity.TargetOptions.StorageClass)
+			require.NotEmpty(t, entity.Sink)
+			require.NotEmpty(t, entity.CreatedTimestamp)
+			require.Empty(t, entity.UpdatedTimestamp)
+			require.Empty(t, entity.DeletedTimestamp)
+			require.Equal(t, status.String(), entity.Status)
 
-	var entity requestobjects.BackupResponse
-	err := json.Unmarshal(responseBody, &entity)
-	require.NoError(t, err, "response body be json formated")
-
-	require.NotEmpty(t, entity.ID, "response entity has an ID")
-	defer func() { deleteBackup(entity.ID) }()
-
-	require.NotEmpty(t, entity.TargetOptions.StorageClass, "response entity has an StorageClass")
-	require.NotEmpty(t, entity.Sink, "response entity has an Sink")
-	require.NotEmpty(t, entity.CreatedTimestamp, "response entity has an CreatedTimestamp")
-	require.Empty(t, entity.UpdatedTimestamp, "response entity has no UpdatedTimestamp")
-	require.Empty(t, entity.DeletedTimestamp, "response entity has no DeletedTimestamp")
+			saved, err := repo.GetBackup(t.Context(), entity.ID)
+			require.NoError(t, err)
+			require.Equal(t, status, saved.Status)
+			require.Equal(t, repository.BigQuery, saved.Type)
+			require.Equal(t, status == repository.NotStarted, saved.CanSchedule())
+			scheduled, err := repo.GetScheduledBackups(t.Context(), repository.BigQuery)
+			require.NoError(t, err)
+			var found bool
+			for _, b := range scheduled {
+				if b.ID == entity.ID {
+					found = true
+				}
+			}
+			require.Equal(t, status == repository.NotStarted, found)
+		})
+	}
 }
 
 func TestCreateSnapshotRequest_WithTTL(t *testing.T) {
@@ -133,17 +158,6 @@ func TestCreateSnapshotRequest_WithTTL(t *testing.T) {
 }
 
 func TestCreateSnapshotRequestOneShot_DatasetNotExisting(t *testing.T) {
-	httpMockHandler.Cleanup()
-	httpMocks := []mock.MockedHTTPRequest{ // /bigquery/v2/projects/.*/datasets/unknown-dataset
-		mock.ImpersonationHTTPMock, mock.RetrieveAccessTokenHTTPMock,
-		mock.DatasetNotFoundInfoHTTPMock, mock.TableInfoHTTPMock,
-		mock.SinkNotExistsHTTPMock, mock.SinkCreatedHTTPpMock,
-		mock.SinkDeletedHTTPMock, mock.TablePartitionQueryHTTPMock,
-		mock.TablePartitionJobHTTPMock, mock.TablePartitionResultHTTPMock,
-		mock.ExtractJobResultOkHTTPMock, mock.NewMockedHTTPRequest("GET", "/local-kebab-database/"+os.Getenv("CLOUD_SQL_SECRETS_PATH"), mock.SQLPasswordStorageResponse),
-	}
-	httpMockHandler.Register(httpMocks...)
-
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
@@ -184,10 +198,6 @@ func TestCreateSnapshotRequestOneShot_DatasetNotExisting(t *testing.T) {
 }
 
 func TestCreateSnapshotRequestOneShot_InsufficientPermissions(t *testing.T) {
-	httpMockHandler = mock.NewHTTPMockHandler()
-	httpMockHandler.Register(mock.ImpersonationHTTPMock, mock.RetrieveAccessTokenHTTPMock, mock.RetrieveTokenForbiddenHTTPMock, mock.DatasetNotAllowedInfoHTTPMock)
-	httpMockHandler.Register(mock.NewMockedHTTPRequest("GET", "/local-kebab-database/"+os.Getenv("CLOUD_SQL_SECRETS_PATH"), mock.SQLPasswordStorageResponse))
-
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 

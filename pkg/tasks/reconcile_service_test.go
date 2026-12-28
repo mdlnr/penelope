@@ -50,10 +50,54 @@ func TestReconcileService_SyncTableSnapshotExpiration(t *testing.T) {
 type reconcileBackupRepository struct {
 	repository.BackupRepository
 	backups []*repository.Backup
+	current *repository.Backup
 }
 
 func (r *reconcileBackupRepository) GetBackups(_ context.Context, _ repository.BackupFilter) ([]*repository.Backup, error) {
 	return r.backups, nil
+}
+
+func (r *reconcileBackupRepository) GetBackup(_ context.Context, id string) (*repository.Backup, error) {
+	if r.current != nil && r.current.ID == id {
+		return r.current, nil
+	}
+	for _, b := range r.backups {
+		if b.ID == id {
+			return b, nil
+		}
+	}
+	return nil, errors.New("backup missing")
+}
+
+func TestReconciliationRespectsEditsAfterTheInitialScan(t *testing.T) {
+	for _, status := range []repository.BackupStatus{repository.Prepared, repository.ToDelete, repository.BackupDeleted} {
+		t.Run(status.String(), func(t *testing.T) {
+			scanned := &repository.Backup{
+				ID: "backup", Type: repository.BigQuery, Status: repository.Prepared,
+				SnapshotOptions: repository.SnapshotOptions{LifetimeInDays: 3},
+			}
+			scanned.UseNativeTableSnapshots = true
+			current := *scanned
+			current.Status = status
+			current.SnapshotOptions.LifetimeInDays = 0
+			var sent []uint
+			service := &reconcileService{
+				db: &reconcileBackupRepository{backups: []*repository.Backup{scanned}, current: &current},
+				bigQueryClients: map[string]bigquery.Client{"": &reconcileBigQueryClient{
+					update: func(_, _ string, days uint) error {
+						sent = append(sent, days)
+						return nil
+					},
+				}},
+			}
+			service.Run(t.Context())
+			if status == repository.Prepared {
+				require.Equal(t, []uint{0}, sent)
+			} else {
+				require.Empty(t, sent)
+			}
+		})
+	}
 }
 
 func TestReconcileService_RunNativeSnapshots(t *testing.T) {

@@ -46,39 +46,43 @@ func createBuilder(backupProvider provider.SinkGCPProjectProvider, tokenSourcePr
 		processor.NewGettingProcessorFactory(tokenSourceProvider, credentialProvider, sourceGCPProjectProvider),
 		processor.NewListingProcessorFactory(tokenSourceProvider, credentialProvider, sourceGCPProjectProvider),
 		processor.NewUpdatingProcessorFactory(tokenSourceProvider, credentialProvider),
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
-		nil,
+		processor.NewRestoringProcessorFactory(tokenSourceProvider, credentialProvider),
+		processor.NewCalculatingProcessorFactory(backupProvider, tokenSourceProvider),
+		processor.NewComplianceProcessorFactory(tokenSourceProvider, backupProvider),
+		processor.NewBucketListingProcessorFactory(backupProvider, tokenSourceProvider),
+		processor.NewDatasetListingProcessorFactory(backupProvider, tokenSourceProvider),
+		processor.NewConfigRegionsProcessorFactory(),
+		processor.NewConfigStorageClassesProcessorFactory(),
+		processor.NewSourceProjectGetProcessorFactory(sourceGCPProjectProvider, tokenSourceProvider),
+		processor.NewTrashcanCleanUpProcessorFactory(tokenSourceProvider, credentialProvider),
 	)
 }
 
-func restAPIFactoryWithStubFactory(tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialProvider secret.SecretProvider) *httptest.Server {
+func restAPIFactoryWithStubFactory() *httptest.Server {
+	return stubServer(func(string) {})
+}
+
+func stubServer(runTask func(string)) *httptest.Server {
 	emptyTokenValidator := auth.NewEmptyTokenValidator()
 	authenticationMiddleware, err := auth.NewAuthenticationMiddleware(emptyTokenValidator, givenDefaultPrincipalRetrieverWithoutRoles())
 	if err != nil {
 		panic(fmt.Errorf("error creating AuthenticationMiddleware: %s", err))
 	}
-	app := NewRestAPI(
-		builder.NewProcessorBuilder(
-			&StubFactory[requestobjects.CreateRequest, requestobjects.BackupResponse]{DefaultValue: requestobjects.BackupResponse{}},
-			&StubFactory[requestobjects.GetRequest, requestobjects.BackupResponse]{DefaultValue: requestobjects.BackupResponse{}},
-			&StubFactory[requestobjects.ListRequest, requestobjects.ListingResponse]{DefaultValue: requestobjects.ListingResponse{}},
-			&StubFactory[requestobjects.UpdateRequest, requestobjects.UpdateResponse]{DefaultValue: requestobjects.UpdateResponse{}},
-			&StubFactory[requestobjects.RestoreRequest, requestobjects.RestoreResponse]{DefaultValue: requestobjects.RestoreResponse{}},
-			&StubFactory[requestobjects.CalculateRequest, requestobjects.CalculatedResponse]{DefaultValue: requestobjects.CalculatedResponse{}},
-			&StubFactory[requestobjects.ComplianceRequest, requestobjects.ComplianceResponse]{DefaultValue: requestobjects.ComplianceResponse{}},
-			&StubFactory[requestobjects.BucketListRequest, requestobjects.BucketListResponse]{DefaultValue: requestobjects.BucketListResponse{}},
-			&StubFactory[requestobjects.DatasetListRequest, requestobjects.DatasetListResponse]{DefaultValue: requestobjects.DatasetListResponse{}},
-			&StubFactory[requestobjects.EmptyRequest, requestobjects.RegionsListResponse]{DefaultValue: requestobjects.RegionsListResponse{}},
-			&StubFactory[requestobjects.EmptyRequest, requestobjects.StorageClassListResponse]{DefaultValue: requestobjects.StorageClassListResponse{}},
-			&StubFactory[requestobjects.SourceProjectGetRequest, requestobjects.SourceProjectGetResponse]{DefaultValue: requestobjects.SourceProjectGetResponse{}}, nil,
-		), authenticationMiddleware, tokenSourceProvider, credentialProvider)
+	args := NewAPIArgs{AuthMiddleware: authenticationMiddleware, ProcessorBuilder: builder.NewProcessorBuilder(
+		&StubFactory[requestobjects.CreateRequest, requestobjects.BackupResponse]{DefaultValue: requestobjects.BackupResponse{}},
+		&StubFactory[requestobjects.GetRequest, requestobjects.BackupResponse]{DefaultValue: requestobjects.BackupResponse{}},
+		&StubFactory[requestobjects.ListRequest, requestobjects.ListingResponse]{DefaultValue: requestobjects.ListingResponse{}},
+		&StubFactory[requestobjects.UpdateRequest, requestobjects.UpdateResponse]{DefaultValue: requestobjects.UpdateResponse{}},
+		&StubFactory[requestobjects.RestoreRequest, requestobjects.RestoreResponse]{DefaultValue: requestobjects.RestoreResponse{}},
+		&StubFactory[requestobjects.CalculateRequest, requestobjects.CalculatedResponse]{DefaultValue: requestobjects.CalculatedResponse{}},
+		&StubFactory[requestobjects.ComplianceRequest, requestobjects.ComplianceResponse]{DefaultValue: requestobjects.ComplianceResponse{}},
+		&StubFactory[requestobjects.BucketListRequest, requestobjects.BucketListResponse]{DefaultValue: requestobjects.BucketListResponse{}},
+		&StubFactory[requestobjects.DatasetListRequest, requestobjects.DatasetListResponse]{DefaultValue: requestobjects.DatasetListResponse{}},
+		&StubFactory[requestobjects.EmptyRequest, requestobjects.RegionsListResponse]{DefaultValue: requestobjects.RegionsListResponse{}},
+		&StubFactory[requestobjects.EmptyRequest, requestobjects.StorageClassListResponse]{DefaultValue: requestobjects.StorageClassListResponse{}},
+		&StubFactory[requestobjects.SourceProjectGetRequest, requestobjects.SourceProjectGetResponse]{DefaultValue: requestobjects.SourceProjectGetResponse{}}, nil,
+	)}
+	app := &API{router: createRouter(args, runTask)}
 	return httptest.NewServer(authenticationMiddleware.AddAuthentication(app.ServeHTTP))
 }
 
@@ -86,7 +90,7 @@ func TestKnownEndpointKnowMethod(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -102,7 +106,7 @@ func TestKnownEndpointWithTrailingPath(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -115,7 +119,7 @@ func TestUnknownEndpoint(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	s := restAPIFactoryWithStubFactory()
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
@@ -127,14 +131,21 @@ func TestCronEndpointCallable(t *testing.T) {
 	defer httpMockHandler.Stop()
 	httpMockHandler.Start()
 
-	s := restAPIFactoryWithStubFactory(nil, secret.NewEnvSecretProvider())
+	called := make(chan string, 1)
+	s := stubServer(func(task string) { called <- task })
 	defer s.Close()
 	httpMockHandler.RegisterLocalServer(s.URL)
 
-	defaultRegisteredTasks := []string{tasks.RunNewJobs, tasks.CheckJobsStatus, tasks.CleanupExpiredSinks, tasks.PrepareBackupJobs}
+	defaultRegisteredTasks := []string{tasks.RunNewJobs, tasks.CheckJobsStatus, tasks.CleanupExpiredSinks, tasks.PrepareBackupJobs, tasks.Maintenance, tasks.Reconcile}
 	for _, k := range defaultRegisteredTasks {
 		resp, _ := get(t, s, fmt.Sprintf("/api/tasks/%s", k))
 		assert.Equal(t, http.StatusCreated, resp.StatusCode)
+		select {
+		case task := <-called:
+			assert.Equal(t, k, task)
+		default:
+			t.Errorf("task %q was not dispatched", k)
+		}
 	}
 }
 

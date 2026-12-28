@@ -10,27 +10,27 @@ import (
 
 	"github.com/go-pg/pg/v10"
 	"github.com/google/uuid"
+	"github.com/ottogroup/penelope/internal/testdb"
 	"github.com/ottogroup/penelope/pkg/http/auth"
 	"github.com/ottogroup/penelope/pkg/http/auth/model"
 	"github.com/ottogroup/penelope/pkg/repository"
 	"github.com/stretchr/testify/require"
 )
 
+func TestMain(m *testing.M) {
+	os.Exit(testdb.Run(m, "../../../resources/migrations"))
+}
+
 // Use temporary, connection-local copies of just the migrated columns. Never
 // clear or insert into the application's tables, even if a connection resets.
 func fixtureDB(t *testing.T) *pg.DB {
 	t.Helper()
-	for _, key := range []string{"POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"} {
-		if os.Getenv(key) == "" {
-			t.Skip("requires explicit disposable PostgreSQL settings and migrations")
-		}
-	}
 	db := pg.Connect(&pg.Options{
 		Addr: os.Getenv("POSTGRES_HOST") + ":" + os.Getenv("POSTGRES_PORT"),
 		User: os.Getenv("POSTGRES_USER"), Password: os.Getenv("POSTGRES_PASSWORD"), Database: os.Getenv("POSTGRES_DB"),
 		PoolSize: 1,
 		OnConnect: func(ctx context.Context, c *pg.Conn) error {
-			if _, err := c.ExecContext(ctx, "SET search_path = pg_temp"); err != nil {
+			if _, err := c.ExecContext(ctx, "SET TIME ZONE 'UTC'; SET search_path = pg_temp"); err != nil {
 				return err
 			}
 			for _, name := range []string{"backups", "jobs", "source_metadata", "source_metadata_jobs"} {
@@ -42,7 +42,7 @@ func fixtureDB(t *testing.T) *pg.DB {
 		},
 	})
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	require.NoError(t, db.Ping(t.Context()))
+	require.NoError(t, testdb.Verify(db))
 	return db
 }
 

@@ -24,6 +24,7 @@ const expanded = ref(false);
 const loading = ref(false);
 const error = ref("");
 const actions = ref<string[]>([]);
+const warning = ref("");
 const selected = shallowRef<Job>();
 const requested = ref(false);
 const listMounted = ref(!props.initialJob);
@@ -57,6 +58,7 @@ async function loadRestore(job?: Job) {
   loading.value = true;
   error.value = "";
   actions.value = [];
+  warning.value = "";
   const request = DefaultService.getRestore(id, job?.id);
   active = request;
   try {
@@ -65,6 +67,7 @@ async function loadRestore(job?: Job) {
     if (response.backup_id && response.backup_id !== id) {
       error.value = t("recovery.wrongBackup");
     } else {
+      warning.value = response.warning ?? "";
       actions.value = response.actions?.flatMap(({ action }) => (action?.trim() ? [action] : [])) ?? [];
       if (!actions.value.length) error.value = t("recovery.noCommands");
     }
@@ -98,6 +101,7 @@ async function backToJobs() {
   requested.value = false;
   listMounted.value = true;
   actions.value = [];
+  warning.value = "";
   error.value = "";
   await nextTick();
   picker.value?.focusSelection();
@@ -214,6 +218,7 @@ watch(
           {{ isMock ? t("recovery.demo") : t("recovery.access") }}
         </p>
       </div>
+      <p v-if="warning" role="alert" class="text-destructive">{{ warning }}</p>
       <RecoveryCommands
         :id="outputId"
         ref="output"

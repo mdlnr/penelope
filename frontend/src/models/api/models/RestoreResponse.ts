@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 export type RestoreResponse = {
+    warning?: string;
     backup_id?: string;
     actions?: Array<{
         action?: string;

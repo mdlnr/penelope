@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/go-pg/pg/v10/orm"
+	"github.com/go-pg/pg/v10"
 	"github.com/ottogroup/penelope/pkg/secret"
 	"github.com/ottogroup/penelope/pkg/service"
 	"go.opentelemetry.io/otel"
@@ -20,22 +20,25 @@ type BackupFilter struct {
 // UpdateFields what is changing
 type UpdateFields struct {
 	BackupID               string
-	Description            string
+	Description            *string
 	Status                 BackupStatus
+	ExpectedStatus         BackupStatus
+	ExpectedSnapshotTTL    *uint
 	IncludePath            []string
 	ExcludePath            []string
 	Table                  []string
 	ExcludedTables         []string
-	MirrorTTL              uint
-	SnapshotTTL            uint
-	SnapshotFrequency      uint
-	ArchiveTTM             uint
-	RecoveryPointObjective int
-	RecoveryTimeObjective  int
+	MirrorTTL              *uint
+	SnapshotTTL            *uint
+	SnapshotFrequency      *uint
+	ArchiveTTM             *uint
+	RecoveryPointObjective *int
+	RecoveryTimeObjective  *int
 }
 
 // BackupRepository defines operations for a Backup
 type BackupRepository interface {
+	PrepareJobs(ctx context.Context, candidate *Backup, slot time.Time, write func(context.Context) error) error
 	AddBackup(context.Context, *Backup) (*Backup, error)
 	GetBackup(ctxIn context.Context, backupID string) (*Backup, error)
 	GetBackups(context.Context, BackupFilter) ([]*Backup, error)
@@ -48,7 +51,7 @@ type BackupRepository interface {
 	GetByBackupStrategy(ctxIn context.Context, strategy Strategy) ([]*Backup, error)
 	GetExpired(context.Context, BackupType) ([]*Backup, error)
 	GetExpiredBigQueryMirrorRevisions(ctxIn context.Context, maxRevisionLifetimeInWeeks int) ([]*MirrorRevision, error)
-	GetBigQueryOneShotSnapshots(ctxIn context.Context, status BackupStatus) ([]*Backup, error)
+	GetOneShotSnapshots(ctxIn context.Context, status BackupStatus) ([]*Backup, error)
 	GetScheduledBackups(context.Context, BackupType) ([]*Backup, error)
 	GetBackupsByCleanupTrashcanStatus(ctx context.Context, status TrashcanCleanupStatus) ([]*Backup, error)
 	MarkTrashcanCleanup(ctx context.Context, id string, trashcanCleanup TrashcanCleanup) error
@@ -58,56 +61,6 @@ type BackupRepository interface {
 type defaultBackupRepository struct {
 	storageService *service.Service
 	ctx            context.Context
-}
-
-func (d *defaultBackupRepository) MarkTrashcanCleanup(ctx context.Context, id string, trashcanCleanup TrashcanCleanup) error {
-	_, span := otel.Tracer("").Start(ctx, "(*defaultBackupRepository).MarkTrashcanCleanup")
-	defer span.End()
-
-	columns := []string{
-		"trashcan_cleanup_status",
-		"trashcan_cleanup_error_message",
-		"trashcan_cleanup_start_running_timestamp",
-	}
-
-	backup := &Backup{
-		ID:              id,
-		TrashcanCleanup: trashcanCleanup,
-	}
-
-	if !trashcanCleanup.LastScheduled.IsZero() {
-		columns = append(columns, "trashcan_cleanup_last_scheduled_timestamp")
-	}
-
-	_, err := d.storageService.DB().Model(backup).
-		Column(columns...).
-		WherePK().
-		Update()
-
-	if err != nil {
-		logQueryError("MarkTrashcanCleanup", err)
-		return fmt.Errorf("error during executing updating backup statemant: %s", err)
-	}
-
-	return nil
-}
-
-func (d *defaultBackupRepository) GetBackupsByCleanupTrashcanStatus(ctx context.Context, status TrashcanCleanupStatus) ([]*Backup, error) {
-	_, span := otel.Tracer("").Start(ctx, "(*defaultBackupRepository).GetBackupsByCleanupTrashcanStatus")
-	defer span.End()
-
-	var backups []*Backup
-
-	err := d.storageService.DB().Model(&backups).
-		Where("trashcan_cleanup_status = ?", status).
-		Select()
-
-	if err != nil {
-		logQueryError("GetBackupsByCleanupTrashcanStatus", err)
-		return backups, fmt.Errorf("error during executing get backup by status statement: %s", err)
-	}
-
-	return backups, nil
 }
 
 // NewBackupRepository return instance of BackupRepository
@@ -216,6 +169,9 @@ func (d *defaultBackupRepository) MarkStatus(ctxIn context.Context, id string, s
 
 	query := d.storageService.DB().Model(backup).
 		Column("status", "audit_updated_timestamp", "audit_deleted_timestamp")
+	if status == BackupSourceDeleted {
+		query = query.Where("status IN (?,?) AND audit_deleted_timestamp IS NULL", NotStarted, Prepared)
+	}
 
 	_, err := query.
 		WherePK().
@@ -228,95 +184,93 @@ func (d *defaultBackupRepository) MarkStatus(ctxIn context.Context, id string, s
 	return nil
 }
 
-// UpdateBackup change backup status
-func (d *defaultBackupRepository) UpdateBackup(ctxIn context.Context, fields UpdateFields) error {
-	_, span := otel.Tracer("").Start(ctxIn, "(*defaultBackupRepository).UpdateBackupStatus")
-	defer span.End()
-
-	backup := &Backup{
-		ID:          fields.BackupID,
-		Description: fields.Description,
-		Status:      fields.Status,
-		SnapshotOptions: SnapshotOptions{
-			LifetimeInDays:   fields.SnapshotTTL,
-			FrequencyInHours: fields.SnapshotFrequency,
-		},
-		BackupOptions: BackupOptions{
-			BigQueryOptions: BigQueryOptions{
-				Table:          fields.Table,
-				ExcludedTables: fields.ExcludedTables,
-			},
-			CloudStorageOptions: CloudStorageOptions{
-				IncludePath: fields.IncludePath,
-				ExcludePath: fields.ExcludePath,
-			},
-		},
-		EntityAudit: EntityAudit{
-			UpdatedTimestamp: time.Now(),
-		},
-		MirrorOptions: MirrorOptions{
-			LifetimeInDays: fields.MirrorTTL,
-		},
-		SinkOptions: SinkOptions{
-			ArchiveTTM: fields.ArchiveTTM,
-		},
-		RecoveryPointObjective: fields.RecoveryPointObjective,
-		RecoveryTimeObjective:  fields.RecoveryTimeObjective,
-	}
-
-	if fields.Status.EqualTo(BackupDeleted.String()) {
-		backup.DeletedTimestamp = time.Now()
-	}
-
-	columns := []string{
-		"bigquery_table",
-		"bigquery_excluded_tables",
-		"cloudstorage_include_path",
-		"cloudstorage_exclude_path",
-		"audit_updated_timestamp",
-		"audit_deleted_timestamp",
-	}
-
-	if fields.RecoveryPointObjective > 0 {
-		columns = append(columns, "recovery_point_objective")
-	}
-	if fields.RecoveryTimeObjective > 0 {
-		columns = append(columns, "recovery_time_objective")
-	}
-	if fields.ArchiveTTM > 0 {
-		columns = append(columns, "archive_ttm")
-	}
-	if fields.MirrorTTL > 0 {
-		columns = append(columns, "mirror_lifetime_in_days")
-	}
-	if fields.SnapshotTTL > 0 {
-		columns = append(columns, "snapshot_lifetime_in_days")
-	}
-	if fields.SnapshotFrequency > 0 {
-		columns = append(columns, "snapshot_frequency_in_hours")
-	}
+// ApplyTo merges a partial update. Empty lists and zero values are explicit edits.
+func (fields UpdateFields) ApplyTo(b *Backup) []string {
+	columns := []string{"audit_updated_timestamp"}
+	b.UpdatedTimestamp = time.Now()
 	if fields.Status != "" {
+		b.Status = fields.Status
+		if b.Status == NotStarted && b.IsOneshot() && !b.LastScheduledTime.IsZero() {
+			// Resume existing work without making this one-shot due a second time.
+			b.Status = Prepared
+		}
 		columns = append(columns, "status")
+		if b.Status == BackupDeleted {
+			b.DeletedTimestamp = b.UpdatedTimestamp
+			columns = append(columns, "audit_deleted_timestamp")
+		}
 	}
-	if fields.Description != "" {
+	if fields.Description != nil {
+		b.Description = *fields.Description
 		columns = append(columns, "description")
 	}
-
-	result, err := d.storageService.DB().
-		Model(backup).
-		Column(columns...).
-		WherePK().
-		Update()
-
-	if err != nil {
-		return fmt.Errorf("error during executing updating backup statemant: %s", err)
+	if fields.IncludePath != nil {
+		b.IncludePath = fields.IncludePath
+		columns = append(columns, "cloudstorage_include_path")
 	}
-
-	if 1 < result.RowsAffected() {
-		return fmt.Errorf("error during validation of updating backup statemant:  expected one row to be updated but was %v", result.RowsAffected())
+	if fields.ExcludePath != nil {
+		b.ExcludePath = fields.ExcludePath
+		columns = append(columns, "cloudstorage_exclude_path")
 	}
+	if fields.Table != nil {
+		b.Table = fields.Table
+		columns = append(columns, "bigquery_table")
+	}
+	if fields.ExcludedTables != nil {
+		b.ExcludedTables = fields.ExcludedTables
+		columns = append(columns, "bigquery_excluded_tables")
+	}
+	if fields.SnapshotTTL != nil {
+		b.SnapshotOptions.LifetimeInDays = *fields.SnapshotTTL
+		columns = append(columns, "snapshot_lifetime_in_days")
+	}
+	if fields.SnapshotFrequency != nil {
+		b.FrequencyInHours = *fields.SnapshotFrequency
+		columns = append(columns, "snapshot_frequency_in_hours")
+	}
+	if fields.MirrorTTL != nil {
+		b.MirrorOptions.LifetimeInDays = *fields.MirrorTTL
+		columns = append(columns, "mirror_lifetime_in_days")
+	}
+	if fields.ArchiveTTM != nil {
+		b.ArchiveTTM = *fields.ArchiveTTM
+		columns = append(columns, "archive_ttm")
+	}
+	if fields.RecoveryPointObjective != nil {
+		b.RecoveryPointObjective = *fields.RecoveryPointObjective
+		columns = append(columns, "recovery_point_objective")
+	}
+	if fields.RecoveryTimeObjective != nil {
+		b.RecoveryTimeObjective = *fields.RecoveryTimeObjective
+		columns = append(columns, "recovery_time_objective")
+	}
+	return columns
+}
 
-	return nil
+func (d *defaultBackupRepository) UpdateBackup(ctxIn context.Context, fields UpdateFields) error {
+	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultBackupRepository).UpdateBackup")
+	defer span.End()
+	return d.storageService.DB().RunInTransaction(ctx, func(tx *pg.Tx) error {
+		b := &Backup{ID: fields.BackupID}
+		if err := tx.ModelContext(ctx, b).WherePK().For("UPDATE").Select(); err != nil {
+			return fmt.Errorf("lock backup: %w", err)
+		}
+		if fields.ExpectedStatus != "" && b.Status != fields.ExpectedStatus {
+			return fmt.Errorf("backup %s changed status to %s, reload and retry", b.ID, b.Status)
+		}
+		previousTTL := b.SnapshotOptions.LifetimeInDays
+		if fields.ExpectedSnapshotTTL != nil && previousTTL != *fields.ExpectedSnapshotTTL {
+			return fmt.Errorf("backup %s changed retention before cleanup", b.ID)
+		}
+		columns := fields.ApplyTo(b)
+		if _, err := tx.ModelContext(ctx, b).Column(columns...).WherePK().Update(); err != nil {
+			return fmt.Errorf("update backup: %w", err)
+		}
+		if !b.UsesCloudStorageSink() && previousTTL != b.SnapshotOptions.LifetimeInDays {
+			return enqueueSnapshotExpiration(ctx, tx, b.ID, b.SnapshotOptions.LifetimeInDays)
+		}
+		return nil
+	})
 }
 
 // UpdateLastScheduledTime set last time when backup was scheduled
@@ -410,14 +364,13 @@ func (d *defaultBackupRepository) GetExpired(ctxIn context.Context, backupType B
 	var backups []*Backup
 	err := d.storageService.DB().Model(&backups).
 		Where("type = ?", backupType).
-		Where("status = ?", ToDelete).
-		WhereOrGroup(func(sub *orm.Query) (*orm.Query, error) {
-			return sub.Where("status = ?", Finished).
-				Where("audit_deleted_timestamp IS NULL").
-				Where("snapshot_frequency_in_hours = 0").
-				Where("snapshot_lifetime_in_days > 0").
-				Where("audit_created_timestamp + INTERVAL ' 1 DAY ' * snapshot_lifetime_in_days < NOW()"), nil
-		}).Select()
+		Where("audit_deleted_timestamp IS NULL").
+		Where("(type <> ? OR strategy <> ? OR trashcan_cleanup_status IS DISTINCT FROM ?)", CloudStorage, Mirror, InProgressCleanupTrashcanCleanupStatus).
+		Where(`NOT EXISTS (SELECT 1 FROM jobs j WHERE j.backup_id=b.id AND j.audit_deleted_timestamp IS NULL
+		    AND (j.dispatch_until > clock_timestamp() OR j.status IN (?, ?)))`, Scheduled, Pending).
+		Where(`(status = ? OR (status IN (?, ?, ?) AND strategy = ? AND snapshot_frequency_in_hours = 0
+			AND snapshot_lifetime_in_days > 0
+			AND audit_created_timestamp + INTERVAL '1 DAY' * snapshot_lifetime_in_days < NOW()))`, ToDelete, Finished, BackupFailed, BackupIncomplete, Snapshot).Select()
 
 	if err != nil {
 		logQueryError("GetExpired", err)
@@ -427,125 +380,47 @@ func (d *defaultBackupRepository) GetExpired(ctxIn context.Context, backupType B
 	return backups, nil
 }
 
-func removeDuplicateRevisions(revisions []*MirrorRevision) []*MirrorRevision {
-	keys := make(map[int]*MirrorRevision)
-	var list []*MirrorRevision
-
-	for _, entry := range revisions {
-		keys[entry.SourceMetadataID] = entry
-	}
-	for _, entry := range keys {
-		list = append(list, entry)
-	}
-	return list
-}
-
-// GetExpiredBigQueryMirrorRevisions get expired BigQuery mirror revisions
+// GetExpiredBigQueryMirrorRevisions applies both retention policies to the
+// same validated history. Only an explicit TTL may expire the current copy.
 func (d *defaultBackupRepository) GetExpiredBigQueryMirrorRevisions(ctxIn context.Context, maxRevisionLifetimeInWeeks int) ([]*MirrorRevision, error) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultBackupRepository).GetExpiredBigQueryMirrorRevisions")
 	defer span.End()
-
-	revisions, err := d.getBigQueryMirrorPastRevisionsThatExpiredAfterXWeeks(ctx, maxRevisionLifetimeInWeeks)
-	if err != nil {
-		return nil, err
-	}
-	revisionsByTTL, err := d.getBigQueryMirrorRevisionsThatExpiredByTTL(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	revisions = append(revisions, revisionsByTTL...)
-	revisions = removeDuplicateRevisions(revisions)
-
-	return revisions, nil
-}
-
-func (d *defaultBackupRepository) getBigQueryMirrorPastRevisionsThatExpiredAfterXWeeks(ctxIn context.Context, maxRevisionLifetimeInWeeks int) ([]*MirrorRevision, error) {
-	_, span := otel.Tracer("").Start(ctxIn, "(*defaultBackupRepository).getBigQueryMirrorPastRevisionsThatExpiredAfterXWeeks")
-	defer span.End()
-
+	// Filter before LEAD so only a live export or a deletion marker can
+	// supersede a revision. A deletion starts its own recovery period.
 	var revisions []*MirrorRevision
-	db := d.storageService.DB()
-	subselect := db.Model().
-		Table("source_metadata").
-		Column("*").
-		ColumnExpr("lead(operation) over (partition by source order by audit_created_timestamp asc) as descendant").
-		ColumnExpr("lead(audit_created_timestamp) over (partition by source order by audit_created_timestamp asc) as descendant_audit_created_timestamp")
-
-	err := db.Model().TableExpr("(?) AS s", subselect).
-		Join("LEFT JOIN source_metadata_jobs as smj on s.id=smj.source_metadata_id").
-		Join("LEFT JOIN jobs j on smj.job_id = j.id").
-		Join("LEFT JOIN backups b on s.backup_id = b.id").
-		WhereGroup(func(sub *orm.Query) (*orm.Query, error) {
-			return sub.WhereOr("descendant != ?", Delete).
-				WhereOr("descendant_audit_created_timestamp < NOW() - interval '1 week' * ?", maxRevisionLifetimeInWeeks).
-				WhereOr("operation = ?", Delete), nil
-		}).Where("s.audit_created_timestamp < NOW() - interval '1 week' * ?", maxRevisionLifetimeInWeeks).
-		Where("s.audit_deleted_timestamp IS NULL").
-		WhereGroup(func(sub *orm.Query) (*orm.Query, error) {
-			return sub.WhereOr("j.status is NULL").WhereOr("j.status=?", FinishedOk), nil
-		}).
-		Where("b.strategy = ?", Mirror).
-		WhereGroup(func(query *orm.Query) (*orm.Query, error) {
-			return query.WhereOr("b.status is NULL").WhereOr("b.status != ?", BackupDeleted), nil
-		}).
-		ColumnExpr("s.id as source_metadata_id").
-		ColumnExpr("CASE WHEN job_id is NULL THEN '' ELSE job_id END").
-		ColumnExpr("b.id as backup_id").
-		ColumnExpr("b.bigquery_dataset").
-		ColumnExpr("s.source").
-		ColumnExpr("b.target_project").
-		ColumnExpr("b.target_sink").
-		Select(&revisions)
-
+	_, err := d.storageService.DB().QueryContext(ctx, &revisions, `
+		WITH history AS (
+			SELECT sm.id, sm.backup_id, sm.source, sm.operation, sm.audit_created_timestamp, j.id AS job_id,
+			       LEAD(sm.operation) OVER revisions AS next_operation,
+			       LEAD(sm.audit_created_timestamp) OVER revisions AS next_created
+			FROM source_metadata sm
+			LEFT JOIN source_metadata_jobs smj ON smj.source_metadata_id = sm.id
+			LEFT JOIN jobs j ON j.id = smj.job_id
+			WHERE sm.audit_deleted_timestamp IS NULL
+			  AND ((sm.operation = ? AND smj.job_id IS NULL)
+			       OR (sm.operation IN (?, ?) AND j.status = ? AND j.audit_deleted_timestamp IS NULL
+			           AND j.backup_id = sm.backup_id AND j.source = sm.source))
+			WINDOW revisions AS (PARTITION BY sm.backup_id, sm.source ORDER BY sm.audit_created_timestamp, sm.id)
+		)
+		SELECT h.id AS source_metadata_id, h.job_id, h.backup_id, h.source,
+		       b.bigquery_dataset, b.target_project, b.target_sink, b.mirror_lifetime_in_days
+		FROM history h
+		JOIN backups b ON b.id = h.backup_id
+		WHERE b.type = ? AND b.strategy = ? AND b.status IS DISTINCT FROM ?
+		  AND b.audit_deleted_timestamp IS NULL
+		  AND (
+		    (b.mirror_lifetime_in_days > 0
+		     AND h.audit_created_timestamp < NOW() - interval '1 day' * b.mirror_lifetime_in_days)
+		    OR (h.audit_created_timestamp < NOW() - interval '1 week' * ?
+		        AND (h.operation = ? OR h.next_operation <> ?
+		             OR h.next_created < NOW() - interval '1 week' * ?))
+		  )
+		ORDER BY h.audit_created_timestamp, h.id
+	`, Delete, Add, Update, FinishedOk, BigQuery, Mirror, BackupDeleted,
+		maxRevisionLifetimeInWeeks, Delete, Delete, maxRevisionLifetimeInWeeks)
 	if err != nil {
-		logQueryError("getBigQueryMirrorPastRevisionsThatExpiredAfterXWeeks", err)
-		return revisions, fmt.Errorf("error during executing get backup by status statement: %s", err)
+		return nil, fmt.Errorf("getting expired BigQuery mirror history: %w", err)
 	}
-
-	return revisions, nil
-}
-
-func (d *defaultBackupRepository) getBigQueryMirrorRevisionsThatExpiredByTTL(ctx context.Context) ([]*MirrorRevision, error) {
-	_, span := otel.Tracer("").Start(ctx, "(*defaultBackupRepository).getBigQueryMirrorRevisionsThatExpiredByTTL")
-	defer span.End()
-
-	var revisions []*MirrorRevision
-
-	subselect := d.storageService.DB().
-		Model().
-		Table("source_metadata").
-		Column("*")
-
-	err := d.storageService.DB().
-		Model().
-		TableExpr("(?) AS s", subselect).
-		Join("LEFT JOIN source_metadata_jobs as smj on s.id=smj.source_metadata_id").
-		Join("LEFT JOIN jobs j on smj.job_id = j.id").
-		Join("LEFT JOIN backups b on s.backup_id = b.id").
-		Where("s.audit_created_timestamp < (NOW() - interval '1 day' * b.mirror_lifetime_in_days)").
-		Where("s.audit_deleted_timestamp is NULL").
-		WhereGroup(func(query *orm.Query) (*orm.Query, error) {
-			return query.WhereOr("j.status is NULL").WhereOr("j.status=?", FinishedOk), nil
-		}).
-		Where("b.mirror_lifetime_in_days > 0").
-		WhereGroup(func(query *orm.Query) (*orm.Query, error) {
-			return query.WhereOr("b.status is NULL").WhereOr("b.status != ?", BackupDeleted), nil
-		}).
-		ColumnExpr("s.id as source_metadata_id").
-		ColumnExpr("CASE WHEN job_id is NULL THEN '' ELSE job_id END").
-		ColumnExpr("b.id as backup_id").
-		ColumnExpr("b.bigquery_dataset").
-		ColumnExpr("s.source").
-		ColumnExpr("b.target_project").
-		ColumnExpr("b.target_sink").
-		Select(&revisions)
-
-	if err != nil {
-		logQueryError("getBigQueryMirrorRevisionsThatExpiredByTTL", err)
-		return revisions, fmt.Errorf("error during executing get backup by status statement: %s", err)
-	}
-
 	return revisions, nil
 }
 
@@ -569,9 +444,9 @@ func (d *defaultBackupRepository) GetScheduledBackups(ctxIn context.Context, bac
 	return backups, nil
 }
 
-// GetBigQueryOneShotSnapshots return backups that are BigQuery with strategy Snapshot
-func (d *defaultBackupRepository) GetBigQueryOneShotSnapshots(ctxIn context.Context, status BackupStatus) ([]*Backup, error) {
-	_, span := otel.Tracer("").Start(ctxIn, "(*defaultBackupRepository).GetBigQueryOneShotSnapshots")
+// GetOneShotSnapshots returns one-shot backups of either type
+func (d *defaultBackupRepository) GetOneShotSnapshots(ctxIn context.Context, status BackupStatus) ([]*Backup, error) {
+	_, span := otel.Tracer("").Start(ctxIn, "(*defaultBackupRepository).GetOneShotSnapshots")
 	defer span.End()
 
 	var backups []*Backup

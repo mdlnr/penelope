@@ -87,7 +87,8 @@ func TestDefaultSourceMetadataRepository_GetLastByBackupID_SameTime(t *testing.T
 	latestSms, err := repository.GetLastByBackupID(ctx, backupId)
 	assert.NoError(t, err)
 	assert.NotNil(t, latestSms)
-	assert.Len(t, latestSms, 2)
+	require.Len(t, latestSms, 1)
+	assert.Equal(t, sms[1].ID, latestSms[0].ID)
 }
 
 func TestDefaultSourceMetadataRepository_MarkDeleted(t *testing.T) {
@@ -162,19 +163,6 @@ func setBackupWithIDs(t *testing.T, storageService *service.Service, backups ...
 	}
 }
 
-func prepareTest(t *testing.T) (context.Context, *service.Service) {
-	options := getTestConnectOptions()
-	ctx := context.Background()
-
-	storageService, err := service.NewStorageServiceWithConnectionOptions(ctx, options)
-	assert.NoError(t, err)
-
-	err = clearDatabase(storageService)
-	assert.NoError(t, err)
-
-	return ctx, storageService
-}
-
 func prepareTestForDefaultSourceMetadataRepository(t *testing.T, backupID ...string) (context.Context, defaultSourceMetadataRepository, error) {
 	ctx, storageService := prepareTest(t)
 	setBackupWithIDs(t, storageService, backupID...)
@@ -189,4 +177,13 @@ func setBackups(client *service.Service, backups []*Backup) error {
 		}
 	}
 	return nil
+}
+
+func TestMetadataBatchRollsBackOnInvalidBackup(t *testing.T) {
+	ctx, repo, _ := prepareTestForDefaultSourceMetadataRepository(t, "valid")
+	_, err := repo.Add(ctx, []*SourceMetadata{{BackupID: "valid", Source: "orders"}, {BackupID: "missing", Source: "orders"}})
+	require.Error(t, err)
+	rows, err := repo.GetLastByBackupID(ctx, "valid")
+	require.NoError(t, err)
+	require.Empty(t, rows)
 }

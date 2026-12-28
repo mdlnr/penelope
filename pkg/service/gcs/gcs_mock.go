@@ -25,7 +25,7 @@ func (c *MockGcsClient) GetProject(ctxIn context.Context, projectID string) (*re
 	panic("implement me")
 }
 
-func (c *MockGcsClient) SetBucketIAMPolicy(ctxIn context.Context, bucket string, policy *iam.Policy) error {
+func (c *MockGcsClient) EnsureBucketIAMPolicy(ctxIn context.Context, bucket string, policy *iam.Policy) error {
 	panic("implement me")
 }
 

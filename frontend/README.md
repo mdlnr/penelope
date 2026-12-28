@@ -8,17 +8,18 @@ Use Node.js 26.15.1 LTS and the pnpm version pinned in package.json. Run command
 
 The build uses TypeScript 7 (`tsc`) for the Vite configurations. Vue's type checker and ESLint still need the TypeScript 6 compiler API, so the workspace uses [Microsoft's side-by-side installation](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/) for those tools.
 
-| Command                          | Purpose                                                            |
-| -------------------------------- | ------------------------------------------------------------------ |
-| `pnpm install --frozen-lockfile` | Install the app and workspace dependencies                         |
-| `pnpm storybook`                 | Open Storybook at http://localhost:6006                            |
-| `pnpm serve`                     | Run Penelope on port 9051 with the API proxy targeting port 8081   |
-| `pnpm serve:mock`                | Run Penelope with hot reload and in-memory sample data             |
-| `pnpm demo`                      | Build and preview a standalone HTML file with the same sample data |
-| `pnpm test`                      | Run the component and workflow tests                               |
-| `pnpm ui:build`                  | Build the library and generate type declarations                   |
-| `pnpm build-storybook`           | Type-check and build static Storybook into `catalog/dist`          |
-| `pnpm build`                     | Type-check and bundle Penelope                                     |
+| Command                          | Purpose                                                             |
+| -------------------------------- | ------------------------------------------------------------------- |
+| `pnpm install --frozen-lockfile` | Install the app and workspace dependencies                          |
+| `pnpm storybook`                 | Open Storybook at http://localhost:6006                             |
+| `pnpm serve`                     | Run Penelope on port 9051 with the API proxy targeting port 8081    |
+| `pnpm serve:mock`                | Run Penelope with hot reload and in-memory sample data              |
+| `pnpm demo`                      | Build and preview a standalone HTML file with the same sample data  |
+| `pnpm test`                      | Run the component and workflow tests                                |
+| `pnpm openapi:gen`               | Regenerate the API client after editing `../resources/openapi.yaml` |
+| `pnpm ui:build`                  | Build the library and generate type declarations                    |
+| `pnpm build-storybook`           | Type-check and build static Storybook into `catalog/dist`           |
+| `pnpm build`                     | Type-check and bundle Penelope into `dist` for the Go server        |
 
 ## Languages
 
@@ -53,7 +54,7 @@ Run `pnpm install --frozen-lockfile` once, then `pnpm serve:mock`. Open the URL 
 
 Each tab has its own data. **Refresh** keeps changes. Reloading the page resets the scenario. Costs, compliance and recovery results are illustrative. No backup or recovery jobs run. The scenario parameter only works in mock mode.
 
-In **Costs & checks**, **orders** shows a single estimate for 30-day retention and a simulated write-access issue. Click the pass count to jump to the checks and select **Issues only**. **media-archive** has a monthly forecast. Switch between **Table** and **Chart** to compare the values. **inventory** uses native BigQuery snapshots, so only checks are requested. Results stay available when you switch tabs within the dialog. **Refresh** requests fresh results.
+In **Costs & checks**, **orders** shows 12 monthly estimates for 30-day retention and a simulated write-access issue. Click the pass count to jump to the checks and select **Issues only**. **media-archive** has a stable monthly cost. The summary totals all 12 months. Switch between **Table** and **Chart** to compare the values. **inventory** uses native BigQuery snapshots, so only checks are requested. Results stay available when you switch tabs within the dialog. **Refresh** requests fresh results.
 
 To try job history, open **View details** for **orders** and choose **Jobs**. Select **All failures**, then search for `completed_orders`. Clear the filters and expand a successful row to see both job IDs and the exact timestamps. **Get recovery commands** uses the job's creation time. Return to **Jobs** to resume where you left off.
 
@@ -63,7 +64,7 @@ In **orders → Recovery**, choose **Preview latest** or filter successful jobs 
 
 In **media-archive → Recovery**, enter `gs://demo-restore-test/` or choose **Use original bucket**. Penelope checks the [bucket name](https://docs.cloud.google.com/storage/docs/buckets#naming) locally. Confirm that the bucket exists and you have permission to use it before running a [transfer command](https://docs.cloud.google.com/sdk/gcloud/reference/transfer/jobs/create). Penelope only previews commands. The mock app comments out every command.
 
-For a complete test, start with the empty list and choose **Create backup**. Select **BigQuery**, **demo-analytics**, **events**, and **Recurring snapshot**. Set the RPO to 24 hours, the RTO to 60 minutes, and the interval to 12 hours. Select **Standard** and **EU**. Choose **Evaluate** to review costs and checks, then **Create**. You can also create a backup directly.
+For a complete test, start with the empty list and choose **Create backup**. Select **BigQuery**, **demo-analytics**, **events**, and **Recurring snapshot**. Set the RPO to 24 hours, the RTO to 60 minutes, and the interval to 12 hours. Select **Regional** and **EU**. Choose **Evaluate** to review costs and checks, then **Create**. You can also create a backup directly.
 
 In **Create backup**, hover over, tab to or tap **Compare strategies**. Try changing between **BigQuery** and **Cloud Storage** to see how each strategy treats tables or files. The question marks beside fields explain settings with examples. Press Escape to close an explanation and keep the draft. To try the archiving guidance, set retention to 7 days and **Archive after** to 30 days.
 

@@ -101,9 +101,9 @@ func (j *jobStatusService) checkBigQueryBackupJob(ctxIn context.Context, job *re
 	}
 
 	glog.Infof("Checking status of bigquery extractJob with extractJobStatus %s for job %s", extractJobID, job.ID)
-	extractJobStatus, err := jobHandler.GetStatusOfJob(ctx, extractJobID)
-	if extractJobStatus == bigquery.StateUnspecified && err != nil {
-		return fmt.Errorf("error getting status of extract job %s: %s", extractJobID, err)
+	extractJobStatus, statusErr := jobHandler.GetStatusOfJob(ctx, extractJobID)
+	if extractJobStatus == bigquery.StateUnspecified && statusErr != nil {
+		return fmt.Errorf("error getting status of extract job %s: %w", extractJobID, statusErr)
 	}
 	glog.Infof("Successfully checked status of bigquery extractJob with id %s and status %s for job %s", extractJobStatus, extractJobID, job.ID)
 
@@ -121,16 +121,16 @@ func (j *jobStatusService) checkBigQueryBackupJob(ctxIn context.Context, job *re
 		return fmt.Errorf("extract job %s has unpredictable state for job with id %s to %s", extractJobID, state.String(), job.ID)
 	}
 
-	err = j.scheduleProcessor.UpdateJob(ctx, backupType, job.ID, state, extractJobID.String())
+	err = j.scheduleProcessor.UpdateJob(ctx, jobStatusPatch(job, state))
 	if err != nil {
 		return fmt.Errorf("could not update status of job with id %s to %s: %s", job.ID, state, err)
 	}
 	glog.Infof("Updating state to %s of job %s", state.String(), job.ID)
 	if state == repository.FinishedError {
-		glog.Infof("[FAIL] Job finished with error %s: %s", job, err)
+		glog.Infof("[FAIL] Job finished with error %s: %s", job, statusErr)
 	}
 	if state == repository.FinishedQuotaError {
-		glog.Warningf("[FAIL] Job finished with quota error %s: %s", job, err)
+		glog.Warningf("[FAIL] Job finished with quota error %s: %s", job, statusErr)
 	}
 
 	return nil
@@ -157,7 +157,7 @@ func (j *jobStatusService) checkCloudStorageBackupJob(ctxIn context.Context, job
 	defer jobHandler.Close(ctx)
 
 	glog.Infof("Checking status of cloudstorage transferJob with transferJobStatus %s for job %s", transferJobID, job.ID)
-	transferJobStatus, err := jobHandler.GetStatusOfJob(ctx, backup.TargetProject, transferJobID)
+	transferJobStatus, err := jobHandler.GetRunStatus(ctx, backup.TargetProject, job)
 	if transferJobStatus == gcs.StateUnspecified && err != nil {
 		return fmt.Errorf("error getting status of extract job %s: %s", transferJobID, err)
 	}
@@ -179,20 +179,13 @@ func (j *jobStatusService) checkCloudStorageBackupJob(ctxIn context.Context, job
 		glog.Errorf("[FAIL] Job finished with error %s: %s", job, err)
 	}
 
-	err = j.scheduleProcessor.UpdateJob(ctx, backupType, job.ID, jobStatus, transferJobID)
+	err = j.scheduleProcessor.UpdateJob(ctx, jobStatusPatch(job, jobStatus))
 	if err != nil {
 		return fmt.Errorf("could not update status of job with id %s to %s: %s", job.ID, jobStatus, err)
 	}
 	glog.Infof("Updating jobStatus to %s of job %s", jobStatus.String(), job.ID)
 
-	// update status of backup if it is an oneshot snapshot
-	if jobStatus == repository.FinishedOk && backup.IsOneshot() {
-		err = j.scheduleProcessor.UpdateBackupStatus(ctx, backup.ID, repository.Finished)
-		if err != nil {
-			return fmt.Errorf("could not update status of backup with id %s to %s: %s", backup.ID, repository.Finished.String(), err)
-		}
-	}
-
+	// The one-shot status worker evaluates all jobs and honors a concurrent pause.
 	return nil
 }
 
@@ -210,4 +203,8 @@ func (j *jobStatusService) getBackup(ctxIn context.Context, backupID string) (*r
 	}
 
 	return backup, nil
+}
+
+func jobStatusPatch(job *repository.Job, status repository.JobStatus) repository.JobPatch {
+	return repository.JobPatch{ID: job.ID, ExpectedStatus: job.Status, Status: status, DispatchGeneration: job.DispatchGeneration, ForeignJobID: job.ForeignJobID}
 }

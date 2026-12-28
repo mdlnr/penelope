@@ -54,16 +54,28 @@ export function newBackup(request: CreateRequest & { project: string }, id: stri
 
 const hour = 3_600_000;
 
-// Illustrative amounts only. Follow the calculator's period convention for fixed retention.
+// Illustrative EUR prices for a stable source. Each point covers one 30-day month.
 export function sampleCosts(request: CreateRequest) {
-  const days = request.strategy === BackupStrategy.SNAPSHOT ? request.snapshot_options?.lifetime_in_days : 0;
-  const storage = { name: "Storage", currency: "EUR", size_in_bytes: 100 * 2 ** 30 };
-  if (days) {
-    const interval = request.snapshot_options?.frequency_in_hours;
-    const copies = interval ? Math.ceil((days * 24) / interval) : 1;
-    return [{ ...storage, period: days, cost: 0.6 * copies }];
-  }
-  return Array.from({ length: 12 }, (_, i) => ({ ...storage, period: i + 1, cost: 8 + i * 1.35 }));
+  const snapshot = request.strategy === BackupStrategy.SNAPSHOT ? request.snapshot_options : undefined;
+  const month = 30 * 24;
+  const interval = snapshot?.frequency_in_hours || 12 * month;
+  const expiry = (snapshot?.lifetime_in_days || 360) * 24;
+  return Array.from({ length: 12 }, (_, i) => {
+    const start = i * month;
+    let copyHours = 0;
+    for (let time = start; time < start + month; time++) {
+      const created = Math.floor(time / interval) + 1;
+      const expired = time < expiry ? 0 : Math.floor((time - expiry) / interval) + 1;
+      copyHours += created - expired;
+    }
+    return {
+      name: "Storage",
+      currency: "EUR",
+      size_in_bytes: 100 * 2 ** 30,
+      period: i + 1,
+      cost: (0.6 * copyHours) / month,
+    };
+  });
 }
 
 export function sampleChecks(request: CreateRequest) {
@@ -71,6 +83,7 @@ export function sampleChecks(request: CreateRequest) {
   const interval = mirror ? 1 : request.snapshot_options?.frequency_in_hours;
   const schedule = interval === 1 ? "hourly" : `every ${interval} h`;
   const objective = request.recovery_point_objective ?? 24;
+  const native = request.bigquery_options?.use_native_table_snapshots;
   const restricted = request.bigquery_options?.dataset !== "orders";
   return [
     {
@@ -107,6 +120,16 @@ export function sampleChecks(request: CreateRequest) {
       description: "Approved services only",
       details: "The backup project only uses services on the approved list.",
     },
+    ...(native
+      ? [
+          {
+            field: "target.region",
+            passed: false,
+            description: "Separate storage location",
+            details: "Native snapshots use the source dataset location.",
+          },
+        ]
+      : []),
   ];
 }
 
@@ -153,7 +176,7 @@ export function sampleBackups(now: number, large = false): SampleBackup[] {
             exclude_prefixes: filteredBucket ? ["imports/staging/"] : undefined,
           }
         : undefined,
-      target: native ? undefined : { region: "EU", storage_class: "STANDARD" },
+      target: native ? undefined : { region: "EU", storage_class: "REGIONAL" },
       recovery_point_objective: mirror ? 1 : 24,
       recovery_time_objective: 60,
       strategy: mirror ? BackupStrategy.MIRROR : BackupStrategy.SNAPSHOT,

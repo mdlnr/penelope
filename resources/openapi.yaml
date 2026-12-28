@@ -54,7 +54,7 @@ paths:
               $ref: '#/components/schemas/CreateRequest'
       responses:
         '201':
-          description: Created
+          description: Saved. Backups in Provisioning retry destination setup before scheduling.
           content:
             application/json:
               schema:
@@ -75,9 +75,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Backup'
+                $ref: '#/components/schemas/UpdateResponse'
         '400':
           description: Bad Request
+        '404':
+          description: Backup not found
+        '412':
+          description: Update could not be completed
   /backups/{backupId}:
     get:
       summary: Get a backup
@@ -150,8 +154,12 @@ paths:
               schema:
                 type: object
                 properties:
+                  unavailable_reason:
+                    type: string
+                    description: Explains an empty estimate, including native BigQuery snapshots.
                   costs:
                     type: array
+                    description: Monthly costs for twelve 30-day periods, or an empty list when unavailable.
                     items:
                       type: object
                       properties:
@@ -163,6 +171,9 @@ paths:
                           type: string
                         period:
                           type: integer
+                          minimum: 1
+                          maximum: 12
+                          description: One-based forecast month.
                         size_in_bytes:
                           type: integer
         '400':
@@ -231,16 +242,18 @@ paths:
           schema:
             type: string
           required: false
-          description: Job ID for timestamp
+          description: Successful live job of this backup. Omit to use the latest recoverable exports.
       responses:
-        '201':
-          description: Restore response
+        '200':
+          description: Available commands and an optional warning when recovery is incomplete.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RestoreResponse'
         '400':
           description: Bad Request
+        '404':
+          description: Backup or restore point unavailable
   /config/regions:
     get:
       summary: Get all available backup regions
@@ -362,7 +375,7 @@ paths:
           description: Forbidden
   /trashcans/{backupId}/clean_up:
     post:
-      summary: Clean up trashcan for backup sink
+      summary: Schedule cleanup of a Cloud Storage mirror trashcan
       parameters:
         - in: path
           name: backupId
@@ -372,9 +385,15 @@ paths:
           description: Backup ID
       responses:
         '204':
-          description: OK
+          description: Cleanup scheduled
         '400':
-          description: Bad Request
+          description: Backup has no available trashcan
+        '403':
+          description: Only the project owner may schedule cleanup
+        '404':
+          description: Backup not found
+        '409':
+          description: Cleanup has already been scheduled or is running
 components:
   schemas:
     UserResponse:
@@ -537,6 +556,8 @@ components:
     RestoreResponse:
       type: object
       properties:
+        warning:
+          type: string
         backup_id:
           type: string
         actions:
@@ -575,6 +596,8 @@ components:
           $ref: '#/components/schemas/RecoveryTimeObjective'
     UpdateRequest:
       type: object
+      required: [backup_id]
+      description: Omitted fields are unchanged. Empty lists clear selections. Zero disables a TTL or archive transition.
       properties:
         backup_id:
           type: string
@@ -586,8 +609,13 @@ components:
           type: integer
         snapshot_ttl:
           type: integer
+        snapshot_frequency_in_hours:
+          type: integer
+          description: Only for scheduled Snapshot backups. Must be greater than 0.
         snapshot_frequency:
           type: integer
+          deprecated: true
+          description: Legacy alias for snapshot_frequency_in_hours.
         archive_ttm:
           type: integer
         include_path:
@@ -610,6 +638,23 @@ components:
           $ref: '#/components/schemas/RecoveryPointObjective'
         recovery_time_objective:
           $ref: '#/components/schemas/RecoveryTimeObjective'
+    UpdateResponse:
+      type: object
+      required: [backup_id, status]
+      properties:
+        backup_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/BackupStatus'
+        created:
+          type: string
+          format: date-time
+        updated:
+          type: string
+          format: date-time
+        deleted:
+          type: string
+          format: date-time
     BackupType:
       type: string
       enum:
@@ -622,18 +667,22 @@ components:
         - Mirror
         - Oneshot
     TrashcanCleanupStatus:
-        type: string
-        enum:
-          - Noop
-          - Scheduled
-          - Error
+      type: string
+      enum:
+        - Noop
+        - Scheduled
+        - InProgress
+        - Error
     BackupStatus:
       type: string
       enum:
+        - Provisioning
         - NotStarted
         - Prepared
         - Running
         - Finished
+        - Failed
+        - Incomplete
         - Paused
         - ToDelete
         - BackupDeleted

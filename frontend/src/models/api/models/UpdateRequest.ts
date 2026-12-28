@@ -5,8 +5,11 @@
 import type { BackupStatus } from './BackupStatus';
 import type { RecoveryPointObjective } from './RecoveryPointObjective';
 import type { RecoveryTimeObjective } from './RecoveryTimeObjective';
+/**
+ * Omitted fields are unchanged. Empty lists clear selections. Zero disables a TTL or archive transition.
+ */
 export type UpdateRequest = {
-    backup_id?: string;
+    backup_id: string;
     description?: string;
     status?: BackupStatus;
     mirror_ttl?: number;
@@ -15,6 +18,11 @@ export type UpdateRequest = {
      * Only for scheduled Snapshot backups. Must be greater than 0.
      */
     snapshot_frequency_in_hours?: number;
+    /**
+     * Legacy alias for snapshot_frequency_in_hours.
+     * @deprecated
+     */
+    snapshot_frequency?: number;
     archive_ttm?: number;
     include_path?: Array<string>;
     exclude_path?: Array<string>;

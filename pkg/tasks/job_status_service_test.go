@@ -129,18 +129,19 @@ func TestJobStatusService_WithValidCloudStorageJob(t *testing.T) {
 			defer func() { deleteBackup(statusServiceBackupID) }()
 
 			job := repository.Job{
-				ID:       statusServiceJobID,
-				Source:   "amount_budget_plan",
-				Status:   repository.NotScheduled,
-				BackupID: statusServiceBackupID,
-				Type:     repository.CloudStorage,
+				ID:          statusServiceJobID,
+				EntityAudit: repository.EntityAudit{CreatedTimestamp: time.Date(2023, 6, 1, 11, 0, 0, 0, time.UTC)},
+				Source:      "amount_budget_plan",
+				Status:      repository.NotScheduled,
+				BackupID:    statusServiceBackupID,
+				Type:        repository.CloudStorage,
 				ForeignJobID: repository.ForeignJobID{
-					CloudStorageID: "transferJobs/ruzzelzuzzel",
+					CloudStorageID: jobHandlerTransferJobName,
 				},
 			}
 			err = jobRepository.AddJob(ctx, &job)
 			require.NoError(t, err, "should add new job")
-			err = jobRepository.PatchJobStatus(ctx, repository.JobPatch{ID: statusServiceJobID, Status: repository.Scheduled, ForeignJobID: repository.ForeignJobID{CloudStorageID: "transferJobs/ruzzelzuzzel"}})
+			err = jobRepository.PatchJobStatus(ctx, repository.JobPatch{ID: statusServiceJobID, Status: repository.Scheduled, ForeignJobID: repository.ForeignJobID{CloudStorageID: jobHandlerTransferJobName}})
 			require.NoError(t, err)
 			defer func() { jobRepository.DeleteJob(ctx, statusServiceJobID) }()
 

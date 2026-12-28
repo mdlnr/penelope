@@ -54,15 +54,11 @@ func (m *MockScheduleProcessor) UpdateLastCleanupTime(ctxIn context.Context, bac
 	panic("implement me")
 }
 
-func (m *MockScheduleProcessor) AddTrashcanEntry(ctxIn context.Context, backupID string, source string, timestamp time.Time) error {
+func (m *MockScheduleProcessor) ApplyTrashcanChange(context.Context, processor.TrashcanEntry, repository.Operation, func() error) error {
 	panic("implement me")
 }
 
-func (m *MockScheduleProcessor) DeleteTrashcanEntry(ctxIn context.Context, backupID string, source string) error {
-	panic("implement me")
-}
-
-func (m *MockScheduleProcessor) GetEntriesInTrashcanBefore(ctxIn context.Context, deltaWeeks int) ([]*repository.SourceTrashcan, error) {
+func (m *MockScheduleProcessor) GetEntriesInTrashcanBefore(ctxIn context.Context, backupID string, deltaWeeks int) ([]*repository.SourceTrashcan, error) {
 	panic("implement me")
 }
 
@@ -134,11 +130,11 @@ func (m *MockScheduleProcessor) GetExpired(ctxIn context.Context, backupType rep
 	return nil, fmt.Errorf("GetBackupForID failed")
 }
 
-func (m *MockScheduleProcessor) UpdateJob(ctxIn context.Context, backupType repository.BackupType, jobID string, status repository.JobStatus, externalID string) error {
+func (m *MockScheduleProcessor) UpdateJob(ctxIn context.Context, patch repository.JobPatch) error {
 	return nil
 }
 
-func (m *MockScheduleProcessor) UpdateBackupStatus(ctxIn context.Context, id string, status repository.BackupStatus) error {
+func (m *MockScheduleProcessor) RequestExpiredCleanup(ctx context.Context, backup *repository.Backup) error {
 	panic("implement me")
 }
 
@@ -403,12 +399,13 @@ func TestJobScheduleService_WithValidJobValidCloudStorageBackupAndReusableJob(t 
 	require.NoError(t, err)
 	assert.Equalf(t, repository.Scheduled, updatedJob.Status, "Job with id %s should be be scheduled but has status %s", scheduleServiceJobID, updatedJob.Status)
 	assert.Equal(t, transferJobID1, updatedJob.CloudStorageID.String())
+	assert.Equal(t, "transferOperations/transferJobs-1234567890123456789-6840339026955755396", updatedJob.CloudStorageOperationID)
 }
 
 func TestJobScheduleService_WithValidJobValidCloudStorageBackupAndNotReusableJob(t *testing.T) {
 	// ARRANGE
 
-	// Two calls to StorageTransfer API are expected. A job has been set to NotStarted with a pre-configured transfer job id
+	// The transfer API is called to look up, create and run a job. A job has been set to NotStarted with a pre-configured transfer job id
 	// 1. Check if this transfer job still exists. A job will be returned, but with a targetProjectID not matching the desired
 	//    backup spec.
 	templateValues := map[string]string{
@@ -422,11 +419,7 @@ func TestJobScheduleService_WithValidJobValidCloudStorageBackupAndNotReusableJob
 	// 2. Since the pre-configured transfer job id does not match the configuration a new transfer job is being created
 	//    and the POST request returns a new transfer job with a new transfer job id. We expect the new penelope job entry
 	//    in the db to contain this new entry as the transfer job id.
-	templateValues["TargetProjectID"] = targetProjectID
-	templateValues["TransferJobID"] = transferJobID2
-	mockPostTransferJobResponse, err := mock.SimpleResponseBodyFromTemplate(cloudStorageGetResponseTpl, templateValues, http.StatusOK)
-	require.NoError(t, err)
-	httpMockHandler.Register(mock.NewMockedHTTPRequest("POST", "/v1/transferJobs.*", mockPostTransferJobResponse))
+	mockNewTransfer(t)
 
 	httpMockHandler.Start()
 	defer httpMockHandler.Stop()
@@ -479,7 +472,7 @@ func TestJobScheduleService_WithValidJobValidCloudStorageBackupAndNotReusableJob
 		ID:           "schedule-uuid-0123",
 		BackupID:     scheduleServiceBackupID,
 		Type:         repository.CloudStorage,
-		Status:       repository.NotScheduled,
+		Status:       repository.FinishedOk,
 		Source:       "amount_budget_plan",
 		ForeignJobID: repository.ForeignJobID{CloudStorageID: transferJobID2},
 		EntityAudit:  repository.EntityAudit{CreatedTimestamp: time.Now().Add(-48 * time.Hour)},
@@ -503,7 +496,18 @@ func TestJobScheduleService_WithValidJobValidCloudStorageBackupAndNotReusableJob
 	assert.Equal(t, transferJobID2, updatedJob.CloudStorageID.String())
 }
 
+func mockNewTransfer(t *testing.T) {
+	t.Helper()
+	values := map[string]string{"TargetProjectID": targetProjectID, "TransferJobID": transferJobID2}
+	job, err := mock.SimpleResponseBodyFromTemplate(cloudStorageGetResponseTpl, values, http.StatusOK)
+	require.NoError(t, err)
+	op, err := mock.SimpleResponseBodyFromTemplate(cloudStorageRunResponseTpl, values, http.StatusOK)
+	require.NoError(t, err)
+	httpMockHandler.Register(mock.NewMockedHTTPRequest("POST", "/v1/transferJobs[?]", job), mock.NewMockedHTTPRequest("POST", "/v1/"+transferJobID2+":run", op))
+}
+
 func TestJobScheduleService_WithValidJobValidCloudStorageBackup(t *testing.T) {
+	mockNewTransfer(t)
 	httpMockHandler.Start()
 	defer httpMockHandler.Stop()
 
@@ -547,7 +551,7 @@ func TestJobScheduleService_WithValidJobValidCloudStorageBackup(t *testing.T) {
 		Source:   "amount_budget_plan",
 		Status:   repository.NotScheduled,
 		BackupID: scheduleServiceBackupID,
-		Type:     repository.BigQuery,
+		Type:     repository.CloudStorage,
 	}
 	err = jobRepository.AddJob(ctx, &job)
 	require.NoError(t, err, "should add new job")

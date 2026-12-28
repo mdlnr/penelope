@@ -18,38 +18,15 @@ type Operation[T, R any] interface {
 	Process(context.Context, *Argument[T]) (R, error)
 }
 
-func isBackupStatusTransitionValid(current repository.BackupStatus, new repository.BackupStatus) (isValid bool) {
+// User actions may pause, resume, or request cleanup. Only workers set completion states.
+func isBackupStatusTransitionValid(current, next repository.BackupStatus) bool {
 	switch current {
-	case repository.NotStarted:
-		switch new {
-		case repository.Prepared, repository.Finished, repository.Paused, repository.ToDelete, repository.BackupDeleted:
-			isValid = true
-		}
-	case repository.Prepared:
-		switch new {
-		case repository.NotStarted, repository.Finished, repository.Paused, repository.ToDelete, repository.BackupDeleted:
-			isValid = true
-		}
-	case repository.Finished:
-		switch new {
-		case repository.NotStarted, repository.Paused, repository.ToDelete, repository.BackupDeleted:
-			isValid = true
-		}
-	case repository.Paused:
-		switch new {
-		case repository.NotStarted, repository.ToDelete, repository.BackupDeleted:
-			isValid = true
-		}
-	case repository.ToDelete:
-		switch new {
-		case repository.NotStarted, repository.BackupDeleted:
-			isValid = true
-		}
-	case repository.BackupDeleted:
-		switch new {
-		case repository.NotStarted:
-			isValid = true
-		}
+	case repository.NotStarted, repository.Prepared:
+		return next == repository.Paused || next == repository.ToDelete
+	case repository.Finished, repository.BackupFailed, repository.BackupIncomplete, repository.Provisioning:
+		return next == repository.ToDelete
+	case repository.Paused, repository.BackupSourceDeleted:
+		return next == repository.NotStarted || next == repository.ToDelete
 	}
-	return isValid
+	return false
 }

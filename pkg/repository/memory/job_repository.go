@@ -25,7 +25,9 @@ func (r *JobRepository) GetStatisticsForBackupID(ctxIn context.Context, backupID
 
 	jobStatistics := make(repository.JobStatistics)
 	for _, job := range r.jobs {
-		jobStatistics[job.Status]++
+		if job.BackupID == backupID {
+			jobStatistics[job.Status]++
+		}
 	}
 	return jobStatistics, nil
 }
@@ -36,6 +38,10 @@ func (r *JobRepository) GetBackupRestoreJobs(ctxIn context.Context, backupID, jo
 	defer span.End()
 
 	panic("implement me")
+}
+
+func (r *JobRepository) ClaimForDispatch(ctx context.Context, typ repository.BackupType, limit uint) ([]*repository.Job, error) {
+	return r.ListByTypeAndStatusWithLimit(ctx, typ, repository.NotScheduled, limit)
 }
 
 // GetByJobTypeAndStatusAndLimit filter backup jobs by status and type with limit
@@ -72,7 +78,7 @@ func (r *JobRepository) GetByJobTypeAndStatus(ctxIn context.Context, backupType 
 
 func (r *JobRepository) GetByBackupIdAndSourceAndStatus(ctx context.Context, backupId string, source string, status ...repository.JobStatus) (rs []*repository.Job, err error) {
 	for _, job := range r.jobs {
-		if job.BackupID == backupId && job.Source == source {
+		if job.BackupID == backupId && job.Source == source && job.DeletedTimestamp.IsZero() {
 			for _, jobStatus := range status {
 				if job.Status == jobStatus {
 					rs = append(rs, job)

@@ -17,6 +17,7 @@ import (
 	"github.com/ottogroup/penelope/pkg/service/gcs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/googleapi"
 )
 
 func TestBigQueryJobCreator_PrepareJobs_strategyNotExist(t *testing.T) {
@@ -79,6 +80,7 @@ func TestBigQueryJobCreator_PrepareJobs_Mirror_nonPartitionedTable_expectNoNewJo
 	backup := newBigQueryMirrorBackup("nonPartitionedTable_expectNoNewJob", "dataset", []string{})
 	testContext := givenATestContext()
 	testContext.BigQuery.fDoesDatasetExists = true
+	testContext.BigQuery.fGetTable = &bq.Table{Name: "table1", Checksum: "123"}
 	testContext.BigQuery.fDoesTableHasPartitions = false
 	testContext.BigQuery.fGetTablesInDataset = append(testContext.BigQuery.fGetTablesInDataset, &bq.Table{Name: "table1", Checksum: "123"})
 	testContext.SourceMetadataRepository.Add(ctx, []*repository.SourceMetadata{{BackupID: backup.ID, Source: "table1", SourceChecksum: "123"}})
@@ -128,6 +130,7 @@ func TestBigQueryJobCreator_PrepareJobs_Mirror_nonPartitionedTable_removeData(t 
 	backup := newBigQueryMirrorBackup("nonPartitionedTable", "dataset", []string{"t1", "t2"})
 	testContext := givenATestContext()
 	testContext.BigQuery.fDoesDatasetExists = true
+	testContext.BigQuery.fGetTableErr = &googleapi.Error{Code: 404}
 	testContext.BigQuery.fDoesTableHasPartitions = false
 	b, err := testContext.BackupRepository.AddBackup(ctx, backup)
 	assert.NoError(t, err)
@@ -182,6 +185,7 @@ func TestBigQueryJobCreator_PrepareJobs_Mirror_tablesWereDeletedOtherArePresentI
 	backup := newBigQueryMirrorBackup("partitionedTable_updateData", "dataset", []string{"partitioned_table$20190101", "t2"})
 	testContext := givenATestContext()
 	testContext.BigQuery.fDoesDatasetExists = true
+	testContext.BigQuery.fGetTableErr = &googleapi.Error{Code: 404}
 	testContext.BigQuery.fDoesTableHasPartitions = false
 	testContext.BigQuery.fGetTablesInDataset = append(testContext.BigQuery.fGetTablesInDataset, &bq.Table{Name: "table not under backup #1", Checksum: "123"})
 	testContext.BackupRepository.AddBackup(ctx, backup)
@@ -298,7 +302,7 @@ func TestBigQueryJobCreator_PrepareJobs_partitionTables_Mirror_withJobsThatAreAl
 		{Name: "partition$20190101", Checksum: "111"}, // same checksum - do nothing
 		{Name: "partition$20190102", Checksum: "111"}, // same checksum - do nothing - job exist with status not scheduled
 		{Name: "partition$20190103", Checksum: "111"}, // same checksum - do nothing - job exist with status quota error
-		{Name: "partition$20190104", Checksum: "222"}, // new checksum - but job exist with status not scheduled - so new job
+		{Name: "partition$20190104", Checksum: "222"}, // checksum changed while the existing job is queued
 		{Name: "partition$20190105", Checksum: "111"}, // new partition - add
 	}
 	err = testContext.MemoryJobRepository.AddJobs(ctx, []*repository.Job{
@@ -329,7 +333,7 @@ func TestBigQueryJobCreator_PrepareJobs_partitionTables_Mirror_withJobsThatAreAl
 	// Then
 	jobsForBackup, err := testContext.MemoryJobRepository.ListNotScheduledJobsForBackup(ctx, backup.ID)
 	require.NoErrorf(t, err, "should getting last jobs for backup %s", backup.ID)
-	assert.Equal(t, 4, len(jobsForBackup))
+	assert.Equal(t, 3, len(jobsForBackup))
 
 	sourceMetadataForBackup, err := testContext.SourceMetadataRepository.GetLastByBackupID(ctx, backup.ID)
 	require.NoErrorf(t, err, "should getting sourceMetadata for backup %s", backup.ID)
@@ -337,20 +341,20 @@ func TestBigQueryJobCreator_PrepareJobs_partitionTables_Mirror_withJobsThatAreAl
 
 	rs, ok := testContext.SourceMetadataRepository.(*memory.SourceMetadataRepository)
 	require.True(t, ok, "expected SourceMetadataRepository to be of type memory.SourceMetadataRepository")
-	// check that partition$20190104 is marked as deleted
+	// Keep the pending revision linked until the existing job completes.
 	var found bool
 	for _, sourceMetadata := range rs.SourceMetadatas {
 		if sourceMetadata.Source == "partition$20190104" && sourceMetadata.SourceChecksum == "111" {
-			assert.False(t, sourceMetadata.DeletedTimestamp.IsZero())
+			assert.True(t, sourceMetadata.DeletedTimestamp.IsZero())
 			found = true
 			break
 		}
 	}
-	assert.True(t, found, "expected to find source metadata entry for partition$20190104 that is marked as deleted")
+	assert.True(t, found, "expected to find source metadata entry for partition$20190104 that is still pending")
 
 	// we let previously scheduled jobs partition$20190104 to run even if the checksum changed
 	// otherwise we would need to delete rows from repository what is not a good idea for the backup solution
-	assert.Equal(t, 2, countUniqueJobsForSource(jobsForBackup, "partition$20190104"))
+	assert.Equal(t, 1, countUniqueJobsForSource(jobsForBackup, "partition$20190104"))
 	assert.Equal(t, 1, countUniqueJobsForSource(jobsForBackup, "partition$20190105"))
 
 	smjr, ok := testContext.SourceMetadataJobRepository.(*memory.DefaultSourceMetadataJobRepository)
@@ -657,7 +661,7 @@ func (g *stubGcsClient) GetProject(ctxIn context.Context, projectID string) (*re
 	panic("implement me")
 }
 
-func (g *stubGcsClient) SetBucketIAMPolicy(ctxIn context.Context, bucket string, policy *iam.Policy) error {
+func (g *stubGcsClient) EnsureBucketIAMPolicy(ctxIn context.Context, bucket string, policy *iam.Policy) error {
 	panic("implement me")
 }
 
@@ -726,7 +730,7 @@ func (f *testGcsClientFactory) NewCloudStorageClient(c context.Context, targetPr
 }
 
 func newBigQuerySnapshotBackup(backupID string, dataset string, tables []string) *repository.Backup {
-	return &repository.Backup{ID: backupID, Strategy: repository.Snapshot, Type: repository.BigQuery,
+	return &repository.Backup{ID: backupID, Status: repository.NotStarted, Strategy: repository.Snapshot, Type: repository.BigQuery,
 		BackupOptions: repository.BackupOptions{BigQueryOptions: repository.BigQueryOptions{
 			Dataset: dataset, Table: tables,
 		}},
@@ -734,7 +738,7 @@ func newBigQuerySnapshotBackup(backupID string, dataset string, tables []string)
 }
 
 func newBigQueryMirrorBackup(backupID string, dataset string, tables []string) *repository.Backup {
-	return &repository.Backup{ID: backupID, Strategy: repository.Mirror, Type: repository.BigQuery,
+	return &repository.Backup{ID: backupID, Status: repository.NotStarted, Strategy: repository.Mirror, Type: repository.BigQuery,
 		BackupOptions: repository.BackupOptions{BigQueryOptions: repository.BigQueryOptions{
 			Dataset: dataset, Table: tables,
 		}},
@@ -742,7 +746,7 @@ func newBigQueryMirrorBackup(backupID string, dataset string, tables []string) *
 }
 
 func newCloudStorageSnapshotBackup(backupID string, bucket string) *repository.Backup {
-	return &repository.Backup{ID: backupID, Strategy: repository.Snapshot, Type: repository.CloudStorage,
+	return &repository.Backup{ID: backupID, Status: repository.NotStarted, Strategy: repository.Snapshot, Type: repository.CloudStorage,
 		BackupOptions: repository.BackupOptions{CloudStorageOptions: repository.CloudStorageOptions{
 			Bucket: bucket,
 		}},

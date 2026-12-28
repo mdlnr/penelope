@@ -63,11 +63,13 @@ func (l listingProcessor) Process(ctxIn context.Context, args *Argument[requesto
 		return requestobjects.ListingResponse{}, err
 	}
 	var filteredBackups []requestobjects.BackupResponse
+	projects := make(map[string]provider.SourceGCPProject)
 	for _, backup := range backups {
 		if auth.CheckRequestIsAllowed(args.Principal, requestobjects.Listing, backup.SourceProject) {
-			sourceProject, err := l.sourceGCPProjectProvider.GetSourceGCPProject(ctx, backup.SourceProject)
-			if err != nil {
-				return requestobjects.ListingResponse{}, err
+			sourceProject, ok := projects[backup.SourceProject]
+			if !ok {
+				sourceProject = sourceProjectForDisplay(ctx, l.sourceGCPProjectProvider, backup)
+				projects[backup.SourceProject] = sourceProject
 			}
 			filteredBackups = append(filteredBackups, mapBackupToResponse(backup, nil, sourceProject))
 		} else {

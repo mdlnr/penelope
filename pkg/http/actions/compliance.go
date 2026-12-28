@@ -31,7 +31,7 @@ func (dl *ComplianceBackupHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	var request requestobjects.ComplianceRequest
 	err = json.Unmarshal(bodyBytes, &request)
 	body := string(bodyBytes)
-	if !checkParsingBodyIsValid(w, err, body) {
+	if !checkParsingBodyIsValid(w, err, body) || !validateBackupOptions(w, request.CreateRequest, body) {
 		return
 	}
 

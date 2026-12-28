@@ -1,7 +1,14 @@
 import { strategyLabels } from "@/helpers/backupForm";
-import { backupSchedule, formatBackupTime, isActive, isOneTime, sourceName, statusLabels } from "@/helpers/backups";
+import {
+  backupSchedule,
+  canDeleteBackup,
+  formatBackupTime,
+  isOneTime,
+  sourceName,
+  statusLabels,
+} from "@/helpers/backups";
 import { locale, t } from "@/i18n";
-import { type Backup, BackupStatus, BackupStrategy, BackupType } from "@/models/api";
+import { type Backup, BackupStrategy, BackupType } from "@/models/api";
 
 export const sourceLabels = {
   [BackupType.BIG_QUERY]: "BigQuery",
@@ -9,7 +16,7 @@ export const sourceLabels = {
 };
 
 export function selectable(row: Backup) {
-  return !!row.id && (isActive(row) || row.status === BackupStatus.PAUSED || row.status === BackupStatus.FINISHED);
+  return !!row.id && canDeleteBackup(row);
 }
 
 export function strategyName(row: Backup) {

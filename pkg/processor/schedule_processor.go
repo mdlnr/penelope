@@ -13,10 +13,7 @@ import (
 )
 
 // TrashcanEntry moved objects into trashcan
-type TrashcanEntry struct {
-	BackupID string
-	Source   string
-}
+type TrashcanEntry = repository.SourceTrashcan
 
 const (
 	// bigQueryBatchLimit defines how many jobs are processed in one batch
@@ -38,18 +35,17 @@ type ScheduleProcessor interface {
 	GetScheduledBackups(context.Context, repository.BackupType) ([]*repository.Backup, error)
 	GetByStatusAndAfter(context.Context, []repository.JobStatus, int) ([]*repository.Job, error)
 	GetJobsForBackupID(ctxIn context.Context, backupID string, jobPage repository.Page) ([]*repository.Job, error)
-	UpdateJob(ctxIn context.Context, backupType repository.BackupType, jobID string, status repository.JobStatus, externalID string) error
-	UpdateBackupStatus(ctxIn context.Context, id string, status repository.BackupStatus) error
+	UpdateJob(ctxIn context.Context, patch repository.JobPatch) error
+	RequestExpiredCleanup(ctx context.Context, backup *repository.Backup) error
 	UpdateLastCleanupTime(ctxIn context.Context, backupID string, lastCleanupTime time.Time) error
 	MarkBackupDeleted(ctxIn context.Context, id string) error
 	MarkBackupSourceDeleted(ctxIn context.Context, id string) error
 	MarkSourceMetadataDeleted(ctxIn context.Context, id int) error
 	MarkJobDeleted(ctxIn context.Context, id string) error
 	GetBackupForID(ctxIn context.Context, id string) (*repository.Backup, error)
-	AddTrashcanEntry(ctxIn context.Context, backupID string, source string, timestamp time.Time) error
-	DeleteTrashcanEntry(ctxIn context.Context, backupID string, source string) error
+	ApplyTrashcanChange(context.Context, TrashcanEntry, repository.Operation, func() error) error
 	FilterExistingTrashcanEntries(context.Context, []TrashcanEntry) ([]TrashcanEntry, error)
-	GetEntriesInTrashcanBefore(ctxIn context.Context, deltaWeeks int) ([]*repository.SourceTrashcan, error)
+	GetEntriesInTrashcanBefore(ctxIn context.Context, backupID string, deltaWeeks int) ([]*repository.SourceTrashcan, error)
 }
 
 type defaultScheduleProcessor struct {
@@ -115,9 +111,9 @@ func (d *defaultScheduleProcessor) CreateCloudStorageJobCreator(ctxIn context.Co
 
 func (d *defaultScheduleProcessor) GetNextBackupJobs(ctxIn context.Context, backupType repository.BackupType) ([]*repository.Job, error) {
 	if backupType == repository.CloudStorage {
-		return d.jobRepository.ListByTypeAndStatusWithLimit(ctxIn, backupType, repository.NotScheduled, cloudStorageBatchLimit)
+		return d.jobRepository.ClaimForDispatch(ctxIn, backupType, cloudStorageBatchLimit)
 	} else if backupType == repository.BigQuery {
-		return d.jobRepository.ListByTypeAndStatusWithLimit(ctxIn, backupType, repository.NotScheduled, bigQueryBatchLimit)
+		return d.jobRepository.ClaimForDispatch(ctxIn, backupType, bigQueryBatchLimit)
 	}
 	return nil, fmt.Errorf("unknown backup type %v", backupType.String())
 }
@@ -126,23 +122,15 @@ func (d *defaultScheduleProcessor) GetScheduledBackupJobs(ctxIn context.Context,
 	return d.jobRepository.GetByJobTypeAndStatus(ctxIn, backupType, repository.Scheduled, repository.Pending)
 }
 
-func (d *defaultScheduleProcessor) UpdateJob(ctxIn context.Context, backupType repository.BackupType, jobID string, status repository.JobStatus, externalID string) error {
-	patch := repository.JobPatch{ID: jobID, Status: status, ForeignJobID: repository.ForeignJobID{}}
-
-	switch backupType.String() {
-	case repository.BigQuery.String():
-		patch.ForeignJobID.BigQueryID = repository.ExtractJobID(externalID)
-	case repository.CloudStorage.String():
-		patch.ForeignJobID.CloudStorageID = repository.TransferJobID(externalID)
-	default:
-		return fmt.Errorf("unknown job type %v", backupType.String())
-	}
-
+func (d *defaultScheduleProcessor) UpdateJob(ctxIn context.Context, patch repository.JobPatch) error {
 	return d.jobRepository.PatchJobStatus(ctxIn, patch)
 }
 
-func (d *defaultScheduleProcessor) UpdateBackupStatus(ctxIn context.Context, id string, status repository.BackupStatus) error {
-	return d.backupRepository.MarkStatus(ctxIn, id, status)
+func (d *defaultScheduleProcessor) RequestExpiredCleanup(ctx context.Context, backup *repository.Backup) error {
+	return d.backupRepository.UpdateBackup(ctx, repository.UpdateFields{
+		BackupID: backup.ID, ExpectedStatus: backup.Status, ExpectedSnapshotTTL: &backup.SnapshotOptions.LifetimeInDays,
+		Status: repository.ToDelete,
+	})
 }
 
 func (d *defaultScheduleProcessor) UpdateLastCleanupTime(ctxIn context.Context, backupID string, lastCleanupTime time.Time) error {
@@ -188,29 +176,14 @@ func (d *defaultScheduleProcessor) GetJobsForBackupID(ctxIn context.Context, bac
 	return d.jobRepository.GetJobsForBackupID(ctxIn, backupID, page)
 }
 
-func (d *defaultScheduleProcessor) AddTrashcanEntry(ctxIn context.Context, backupID string, source string, timestamp time.Time) error {
-	return d.sourceTrashcanRepository.Add(ctxIn, backupID, source, timestamp)
+func (d *defaultScheduleProcessor) ApplyTrashcanChange(ctx context.Context, entry TrashcanEntry, op repository.Operation, changeObject func() error) error {
+	return d.sourceTrashcanRepository.Apply(ctx, entry, op, changeObject)
 }
 
-func (d *defaultScheduleProcessor) DeleteTrashcanEntry(ctxIn context.Context, backupID string, source string) error {
-	return d.sourceTrashcanRepository.Delete(ctxIn, backupID, source)
+func (d *defaultScheduleProcessor) GetEntriesInTrashcanBefore(ctx context.Context, backupID string, deltaWeeks int) ([]*repository.SourceTrashcan, error) {
+	return d.sourceTrashcanRepository.GetBefore(ctx, backupID, deltaWeeks)
 }
 
-func (d *defaultScheduleProcessor) GetEntriesInTrashcanBefore(ctx context.Context, deltaWeeks int) ([]*repository.SourceTrashcan, error) {
-	return d.sourceTrashcanRepository.GetBefore(ctx, deltaWeeks)
-}
-
-func (d *defaultScheduleProcessor) FilterExistingTrashcanEntries(ctx context.Context, trashcanEntries []TrashcanEntry) (entries []TrashcanEntry, err error) {
-	var sources []repository.SourceTrashcan
-	for _, entry := range trashcanEntries {
-		sources = append(sources, repository.SourceTrashcan{BackupID: entry.BackupID, Source: entry.Source})
-	}
-	sources, err = d.sourceTrashcanRepository.FilterExistingEntries(ctx, sources)
-	if err != nil {
-		return entries, err
-	}
-	for _, src := range sources {
-		entries = append(entries, TrashcanEntry{BackupID: src.BackupID, Source: src.Source})
-	}
-	return entries, nil
+func (d *defaultScheduleProcessor) FilterExistingTrashcanEntries(ctx context.Context, entries []TrashcanEntry) ([]TrashcanEntry, error) {
+	return d.sourceTrashcanRepository.FilterExistingEntries(ctx, entries)
 }

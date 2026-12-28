@@ -42,31 +42,11 @@ func (c updatingProcessorFactory) CreateProcessor(ctxIn context.Context) (Operat
 		return &updatingProcessor{}, err
 	}
 
-	jobRepository, err := repository.NewJobRepository(ctx, c.credentialsProvider)
-	if err != nil {
-		glog.Error(err)
-		return &updatingProcessor{}, err
-	}
-	maintenanceTaskRepository, err := repository.NewBackupMaintenanceTaskRepository(ctx, c.credentialsProvider)
-	if err != nil {
-		glog.Error(err)
-		return &updatingProcessor{}, err
-	}
-
-	return &updatingProcessor{
-		BackupRepository:          backupRepository,
-		JobRepository:             jobRepository,
-		MaintenanceTaskRepository: maintenanceTaskRepository,
-		tokenSourceProvider:       c.tokenSourceProvider,
-	}, nil
+	return &updatingProcessor{BackupRepository: backupRepository, tokenSourceProvider: c.tokenSourceProvider}, nil
 }
 
 type updatingProcessor struct {
-	BackupRepository          repository.BackupRepository
-	MaintenanceTaskRepository repository.BackupMaintenanceTaskRepository
-	JobRepository             repository.JobRepository
-	Context                   context.Context
-
+	BackupRepository    repository.BackupRepository
 	tokenSourceProvider impersonate.TargetPrincipalForProjectProvider
 }
 
@@ -90,46 +70,27 @@ func (c updatingProcessor) Process(ctxIn context.Context, args *Argument[request
 		return requestobjects.UpdateResponse{}, fmt.Errorf("%s is not allowed for user '%s' on project '%s'", requestobjects.Updating.String(), args.Principal.User.Email, backup.TargetProject)
 	}
 
-	// handle status change
-	if request.Status != "" && !backup.Status.EqualTo(request.Status) {
-		if !isBackupStatusTransitionValid(backup.Status, repository.BackupStatus(request.Status)) {
-			return requestobjects.UpdateResponse{}, fmt.Errorf("backup status update not allowed from %s to %s", backup.Status, request.Status)
-		}
-		// make a shortcut from NotStarted -> ToDelete to NotStarted -> BackupDeleted
-		if repository.NotStarted == backup.Status && repository.ToDelete.EqualTo(request.Status) {
-			err = c.BackupRepository.MarkDeleted(ctx, backup.ID)
-			if err != nil {
-				return requestobjects.UpdateResponse{}, err
-			}
-			backup, err = c.BackupRepository.GetBackup(ctx, request.BackupID)
-			return prepareUpdateResponse(backup), err
-		}
+	if request.Status != "" && backup.Status != repository.BackupStatus(request.Status) && !isBackupStatusTransitionValid(backup.Status, repository.BackupStatus(request.Status)) {
+		return requestobjects.UpdateResponse{}, requestobjects.ApiError{Code: 400, Message: fmt.Sprintf("backup status update not allowed from %s to %s", backup.Status, request.Status)}
 	}
-	// handle other fields
-	if repository.BigQuery == backup.Type && (0 < len(request.Table)) {
-		bigqueryClient, err := bigquery.NewBigQueryClient(ctx, c.tokenSourceProvider, backup.SourceProject, backup.TargetProject)
-		if err != nil {
-			return requestobjects.UpdateResponse{}, fmt.Errorf("failed to create BigQuery client: %s", err)
+	if backup.Status == repository.BackupDeleted || backup.Status == repository.ToDelete {
+		if request.Status == backup.Status.String() {
+			return prepareUpdateResponse(backup), nil
 		}
-		for _, tableName := range request.Table {
-			_, err := bigqueryClient.GetTable(ctx, backup.SourceProject, backup.Dataset, tableName)
-			if err != nil {
-				return requestobjects.UpdateResponse{}, fmt.Errorf("failed to get tableName %s: %s", tableName, err)
-			}
-		}
-		if hasIntersection(request.Table, request.ExcludedTables) {
-			return requestobjects.UpdateResponse{}, fmt.Errorf("bigQuery request has intersection in tables: %s, %s", request.Table, request.ExcludedTables)
-		}
+		return requestobjects.UpdateResponse{}, requestobjects.ApiError{Code: 400, Message: "cannot edit a deleted backup or a backup pending deletion"}
 	}
-	// a zero frequency marks a Oneshot backup, so switching between both is not allowed
-	if 0 < request.SnapshotFrequencyInHours && (backup.Strategy != repository.Snapshot || backup.IsOneshot()) {
-		return requestobjects.UpdateResponse{}, requestobjects.ApiError{
-			Code:    400,
-			Message: fmt.Sprintf("snapshot frequency can only be updated for scheduled Snapshot backups, backup %q has strategy %s", backup.ID, backup.Strategy),
-		}
+	frequency := request.SnapshotFrequencyInHours
+	if frequency == nil {
+		frequency = request.SnapshotFrequency
+	} else if request.SnapshotFrequency != nil && *frequency != *request.SnapshotFrequency {
+		return requestobjects.UpdateResponse{}, requestobjects.ApiError{Code: 400, Message: "conflicting snapshot frequencies"}
+	}
+	if frequency != nil && *frequency != backup.FrequencyInHours && (backup.Strategy != repository.Snapshot || backup.IsOneshot() || *frequency == 0) {
+		return requestobjects.UpdateResponse{}, requestobjects.ApiError{Code: 400, Message: "frequency can only change between positive values for scheduled snapshots"}
 	}
 	fields := repository.UpdateFields{
 		BackupID:               request.BackupID,
+		ExpectedStatus:         backup.Status,
 		Status:                 repository.BackupStatus(request.Status),
 		Description:            request.Description,
 		IncludePath:            request.IncludePath,
@@ -138,60 +99,51 @@ func (c updatingProcessor) Process(ctxIn context.Context, args *Argument[request
 		ExcludedTables:         request.ExcludedTables,
 		MirrorTTL:              request.MirrorTTL,
 		SnapshotTTL:            request.SnapshotTTL,
-		SnapshotFrequency:      request.SnapshotFrequencyInHours,
+		SnapshotFrequency:      frequency,
 		ArchiveTTM:             request.ArchiveTTM,
 		RecoveryPointObjective: request.RecoveryPointObjective,
 		RecoveryTimeObjective:  request.RecoveryTimeObjective,
 	}
-	err = c.BackupRepository.UpdateBackup(ctx, fields)
-
-	if err != nil {
-		return requestobjects.UpdateResponse{}, err
-	}
-
-	client, err := gcs.NewCloudStorageClient(ctx, c.tokenSourceProvider, backup.TargetProject)
-	if err != nil {
-		return requestobjects.UpdateResponse{}, fmt.Errorf("updatingProcessor.Process NewCloudStorageClient failed: %v", err)
-	}
-
-	// if backup was deleted, create bucket sink again
-	if backup.UsesCloudStorageSink() && repository.BackupDeleted.EqualTo(backup.Status.String()) && repository.NotStarted.EqualTo(request.Status) {
-		exist, err := client.DoesBucketExist(ctx, backup.TargetProject, backup.Sink)
-		if err != nil {
-			return requestobjects.UpdateResponse{}, fmt.Errorf("couldn't check if bucket sink exist for backup: %v", backup)
+	proposed := *backup
+	fields.ApplyTo(&proposed)
+	if backup.Type == repository.BigQuery && (fields.Table != nil || fields.ExcludedTables != nil) {
+		if hasIntersection(proposed.Table, proposed.ExcludedTables) {
+			return requestobjects.UpdateResponse{}, requestobjects.ApiError{Code: 400, Message: "included and excluded tables overlap"}
 		}
-		if !exist {
-			glog.Infof("recreating bucket for backup: %v", backup)
-			err := prepareSink(ctx, client, backup)
+		if len(request.Table) > 0 {
+			client, err := bigquery.NewBigQueryClient(ctx, c.tokenSourceProvider, backup.SourceProject, backup.TargetProject)
 			if err != nil {
-				return requestobjects.UpdateResponse{}, fmt.Errorf("sink couldn't be prepared: %v", backup)
+				return requestobjects.UpdateResponse{}, fmt.Errorf("create BigQuery client: %w", err)
+			}
+			for _, table := range request.Table {
+				if _, err := client.GetTable(ctx, backup.SourceProject, backup.Dataset, table); err != nil {
+					return requestobjects.UpdateResponse{}, fmt.Errorf("get table %s: %w", table, err)
+				}
 			}
 		}
 	}
-
-	if backup.Strategy == repository.Mirror {
-		err = client.UpdateBucket(ctx, backup.Sink, request.MirrorTTL, request.ArchiveTTM, nil)
-		if err != nil {
-			return requestobjects.UpdateResponse{}, fmt.Errorf("updatingProcessor.Process UpdateBucket for Mirror failed: %v", err)
-		}
+	if backup.Type == repository.CloudStorage && (fields.IncludePath != nil || fields.ExcludePath != nil) && hasIntersection(proposed.IncludePath, proposed.ExcludePath) {
+		return requestobjects.UpdateResponse{}, requestobjects.ApiError{Code: 400, Message: "included and excluded paths overlap"}
 	}
-	if backup.Strategy == repository.Snapshot && backup.UsesCloudStorageSink() {
-		err = client.UpdateBucket(ctx, backup.Sink, request.SnapshotTTL, request.ArchiveTTM, nil)
-		if err != nil {
-			return requestobjects.UpdateResponse{}, fmt.Errorf("updatingProcessor.Process UpdateBucket for Snapshot failed: %v", err)
-		}
+	if err := c.BackupRepository.UpdateBackup(ctx, fields); err != nil {
+		return requestobjects.UpdateResponse{}, err
 	}
-
-	if backup.BigQueryOptions.UseNativeTableSnapshots && backup.FrequencyInHours != request.SnapshotFrequency {
-		task, err := c.MaintenanceTaskRepository.Add(ctx, backup.ID, repository.UpdateTableSnapshotExpirationDate, repository.TaskParameters{repository.ExpirationInDays: request.SnapshotFrequency})
-		if err != nil {
-			return requestobjects.UpdateResponse{}, fmt.Errorf("could not add maintenance task: %v", err)
-		}
-		glog.Infof("added maintenance task %d for backup %s to update table snapshot expiration date to %d days", task.ID, backup.ID, request.SnapshotFrequency)
-	}
-
 	backup, err = c.BackupRepository.GetBackup(ctx, request.BackupID)
-	return prepareUpdateResponse(backup), err
+	if err != nil {
+		return requestobjects.UpdateResponse{}, err
+	}
+	lifecycleRequested := request.ArchiveTTM != nil || (backup.Strategy == repository.Snapshot && request.SnapshotTTL != nil) || (backup.Strategy == repository.Mirror && request.MirrorTTL != nil)
+	if backup.UsesCloudStorageSink() && lifecycleRequested && backup.Status != repository.ToDelete && backup.Status != repository.BackupDeleted {
+		client, err := gcs.NewCloudStorageClient(ctx, c.tokenSourceProvider, backup.TargetProject)
+		if err != nil {
+			return requestobjects.UpdateResponse{}, fmt.Errorf("create Cloud Storage client: %w", err)
+		}
+		defer client.Close(ctx)
+		if err := client.UpdateBucket(ctx, backup.Sink, backup.RetentionDays(), backup.ArchiveTTM, nil); err != nil {
+			return requestobjects.UpdateResponse{}, fmt.Errorf("retention settings saved, bucket update pending reconciliation: %w", err)
+		}
+	}
+	return prepareUpdateResponse(backup), nil
 }
 
 func prepareUpdateResponse(backup *repository.Backup) requestobjects.UpdateResponse {

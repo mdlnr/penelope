@@ -16,7 +16,11 @@ func main() {
 		panic(err)
 	}
 
-	res, err := cloudbillingService.Services.Skus.List("services/95FF-2EF5-5EA1").CurrencyCode("EUR").Do()
+	var skus []*cloudbilling.Sku
+	err = cloudbillingService.Services.Skus.List("services/95FF-2EF5-5EA1").CurrencyCode("EUR").Pages(ctx, func(page *cloudbilling.ListSkusResponse) error {
+		skus = append(skus, page.Skus...)
+		return nil
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -53,16 +57,7 @@ func main() {
 			for _, dualRegion := range []bool{false, true} {
 				storageSku := ""
 				earlyDeleteSku := ""
-				ttl := 0
-				switch class {
-				case "nearline":
-					ttl = 1
-				case "coldline":
-					ttl = 3
-				case "archive":
-					ttl = 12
-				}
-				for _, sku := range res.Skus {
+				for _, sku := range skus {
 					if sku.Category.ResourceFamily == "Storage" &&
 						sku.Category.UsageType == "OnDemand" &&
 						len(sku.ServiceRegions) == 1 && sku.ServiceRegions[0] == region &&
@@ -77,7 +72,7 @@ func main() {
 				}
 				other := ""
 				if earlyDeleteSku != "" {
-					other = fmt.Sprintf(", EarlyDeleteSKU: %q, MinTTL: %d", earlyDeleteSku, ttl)
+					other = fmt.Sprintf(", EarlyDeleteSKU: %q", earlyDeleteSku)
 				}
 				if storageSku != "" {
 					fmt.Printf("		{StorageClass: %q, DualRegion: %v, StorageSKU: %q%s},\n", strings.ToUpper(class), dualRegion, storageSku, other)
@@ -95,16 +90,7 @@ func main() {
 	for _, class := range classes {
 		storageSku := ""
 		earlyDeleteSku := ""
-		ttl := 0
-		switch class {
-		case "nearline":
-			ttl = 1
-		case "coldline":
-			ttl = 3
-		case "archive":
-			ttl = 12
-		}
-		for _, sku := range res.Skus {
+		for _, sku := range skus {
 			if sku.Category.ResourceFamily == "Storage" &&
 				sku.Category.UsageType == "OnDemand" &&
 				len(sku.ServiceRegions) == 1 && sku.ServiceRegions[0] == "europe" &&
@@ -118,7 +104,7 @@ func main() {
 		}
 		other := ""
 		if earlyDeleteSku != "" {
-			other = fmt.Sprintf(", EarlyDeleteSKU: %q, MinTTL: %d", earlyDeleteSku, ttl)
+			other = fmt.Sprintf(", EarlyDeleteSKU: %q", earlyDeleteSku)
 		}
 		fmt.Printf("		{StorageClass: %q, DualRegion: %v, StorageSKU: %q%s},\n", strings.ToUpper(class), false, storageSku, other)
 	}

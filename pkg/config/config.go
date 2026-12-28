@@ -10,7 +10,10 @@ import (
 type EnvKey string
 
 const (
+	LocalHost                                         EnvKey = "PENELOPE_HOST"
 	LocalPort                                         EnvKey = "PENELOPE_PORT"
+	PlatformPort                                      EnvKey = "PORT"
+	StaticFilesPath                                   EnvKey = "STATIC_FILES_PATH"
 	PprofActiveEnv                                    EnvKey = "PPROF_ACTIVE"
 	DefaultBucketStorageClass                         EnvKey = "DEFAULT_BUCKET_STORAGE_CLASS"
 	EnableTracingEnv                                  EnvKey = "PENELOPE_TRACING"

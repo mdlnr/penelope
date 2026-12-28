@@ -12,6 +12,7 @@ import (
 	"github.com/ottogroup/penelope/pkg/secret"
 	"github.com/pkg/errors"
 	"go.opentelemetry.io/otel"
+	"net/http"
 )
 
 func NewTrashcanCleanUpProcessorFactory(tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialsProvider secret.SecretProvider) TrashcanCleanUpProcessorFactory {
@@ -60,7 +61,7 @@ func (p *trashcanCleanUpProcessor) Process(ctxIn context.Context, args *Argument
 
 	backup, err := p.backupRepository.GetBackup(ctx, request.BackupID)
 	if err != nil {
-		if err == pg.ErrNoRows {
+		if errors.Is(err, pg.ErrNoRows) {
 			return requestobjects.TrashcanCleanUpResponse{}, requestobjects.ApiError{
 				Code:    404,
 				Message: fmt.Sprintf("no backup with id %q found", request.BackupID),
@@ -70,12 +71,18 @@ func (p *trashcanCleanUpProcessor) Process(ctxIn context.Context, args *Argument
 	}
 
 	if !auth.CheckRequestIsAllowed(args.Principal, requestobjects.Cleanup, backup.SourceProject) {
-		return requestobjects.TrashcanCleanUpResponse{}, fmt.Errorf("%s is not allowed for user %q on project %q", requestobjects.Cleanup.String(), args.Principal.User.Email, backup.TargetProject)
+		return requestobjects.TrashcanCleanUpResponse{}, requestobjects.ApiError{Code: http.StatusForbidden, Message: "Only project owners can clean up the trashcan"}
+	}
+	if !backup.SupportsTrashcan() {
+		return requestobjects.TrashcanCleanUpResponse{}, requestobjects.ApiError{Code: http.StatusBadRequest, Message: "Trashcan cleanup requires a Cloud Storage mirror with an available destination"}
 	}
 
 	err = p.backupRepository.MarkTrashcanCleanup(ctx, backup.ID, repository.TrashcanCleanup{
 		Status: repository.ScheduledTrashcanCleanupStatus,
 	})
+	if errors.Is(err, repository.ErrTrashcanCleanupConflict) {
+		return requestobjects.TrashcanCleanUpResponse{}, requestobjects.ApiError{Code: http.StatusConflict, Message: err.Error()}
+	}
 	if err != nil {
 		return requestobjects.TrashcanCleanUpResponse{}, errors.Wrapf(err, "mark trashcan cleanup status failed %s", backup.ID)
 	}

@@ -3,6 +3,8 @@ package tasks
 import (
 	"context"
 	"fmt"
+	"time"
+
 	"github.com/golang/glog"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/processor"
@@ -12,7 +14,6 @@ import (
 	"github.com/ottogroup/penelope/pkg/service/gcs"
 	"github.com/pkg/errors"
 	"go.opentelemetry.io/otel"
-	"time"
 )
 
 type prepareBackupJobsService struct {
@@ -36,6 +37,9 @@ func (j *prepareBackupJobsService) Run(ctxIn context.Context) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*prepareBackupJobsService).Run")
 	defer span.End()
 
+	// Every backup in this run belongs to the same cron slot, even if discovery
+	// or committing an earlier backup takes us past the next hour.
+	slot := getCurrentTime().UTC().Truncate(time.Hour)
 	for _, t := range repository.BackupTypes {
 		backups, err := j.scheduleProcessor.GetScheduledBackups(ctx, t)
 		if err != nil {
@@ -48,38 +52,37 @@ func (j *prepareBackupJobsService) Run(ctxIn context.Context) {
 		}
 		glog.Infof("Preparing jobs for %d backups for type %s", len(backups), t.String())
 		for _, backup := range backups {
-			j.scheduleJob(ctx, t, backup)
+			j.scheduleJob(ctx, t, backup, slot)
 		}
 	}
 }
 
-func (j *prepareBackupJobsService) scheduleJob(ctxIn context.Context, backupType repository.BackupType, backup *repository.Backup) {
+func (j *prepareBackupJobsService) scheduleJob(ctxIn context.Context, backupType repository.BackupType, backup *repository.Backup, slot time.Time) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*prepareBackupJobsService).scheduleJob")
 	defer span.End()
 
-	switch backupType {
-	case repository.BigQuery:
-		j.createBigQueryBackupJobs(ctx, backup)
-	case repository.CloudStorage:
-		j.createCloudStorageBackupJobs(ctx, backup)
-	}
-}
-
-func (j *prepareBackupJobsService) createBigQueryBackupJobs(ctxIn context.Context, backup *repository.Backup) {
-	ctx, span := otel.Tracer("").Start(ctxIn, "(*prepareBackupJobsService).createBigQueryBackupJobs")
-	defer span.End()
-
-	if !isNextScheduleTime(backup) {
+	if !isNextScheduleTimeAt(backup, slot) {
 		glog.Infof("Backup with id %s don't need to be scheduled", backup.ID)
 		return
 	}
+	switch backupType {
+	case repository.BigQuery:
+		j.createBigQueryBackupJobs(ctx, backup, slot)
+	case repository.CloudStorage:
+		j.createCloudStorageBackupJobs(ctx, backup, slot)
+	}
+}
+
+func (j *prepareBackupJobsService) createBigQueryBackupJobs(ctxIn context.Context, backup *repository.Backup, slot time.Time) {
+	ctx, span := otel.Tracer("").Start(ctxIn, "(*prepareBackupJobsService).createBigQueryBackupJobs")
+	defer span.End()
 
 	glog.Infof("[START] Preparing backup jobs for backup %s", backup)
 	bq, err := bigquery.NewBigQueryClient(ctx, j.tokenSourceProvider, backup.SourceProject, backup.SinkOptions.TargetProject)
 	if err != nil {
 		glog.Warningf("[FAIL] Error creating bigquery client for backup %s: %s", backup, err)
 	} else {
-		err = j.scheduleProcessor.CreateBigQueryJobCreator(ctx, bq).PrepareJobs(ctx, backup)
+		err = j.scheduleProcessor.CreateBigQueryJobCreator(ctx, bq).PrepareJobsAt(ctx, backup, slot)
 		if err != nil {
 			if errors.Is(err, processor.BackupSourceNotFoundErr) {
 				err := j.scheduleProcessor.MarkBackupSourceDeleted(ctx, backup.ID)
@@ -94,20 +97,17 @@ func (j *prepareBackupJobsService) createBigQueryBackupJobs(ctxIn context.Contex
 	}
 }
 
-func (j *prepareBackupJobsService) createCloudStorageBackupJobs(ctxIn context.Context, backup *repository.Backup) {
+func (j *prepareBackupJobsService) createCloudStorageBackupJobs(ctxIn context.Context, backup *repository.Backup, slot time.Time) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*prepareBackupJobsService).createCloudStorageBackupJobs")
 	defer span.End()
 
-	if !isNextScheduleTime(backup) {
-		glog.Infof("Backup with id %s don't need to be scheduled", backup.ID)
-		return
-	}
 	gcsClient, err := gcs.NewCloudStorageClient(ctx, j.tokenSourceProvider, backup.TargetProject)
 	if err != nil {
 		glog.Warningf("[FAIL] Error creating cloud storage client for backup %s: %s", backup, err)
 	} else {
 		glog.Infof("[START] Preparing backup jobs for backup %s", backup)
-		err := j.scheduleProcessor.CreateCloudStorageJobCreator(ctx, gcsClient).PrepareJobs(ctx, backup)
+		defer gcsClient.Close(ctx)
+		err := j.scheduleProcessor.CreateCloudStorageJobCreator(ctx, gcsClient).PrepareJobsAt(ctx, backup, slot)
 		if err != nil {
 			if errors.Is(err, processor.BucketNotFound) {
 				err := j.scheduleProcessor.MarkBackupSourceDeleted(ctx, backup.ID)
@@ -127,19 +127,24 @@ var getCurrentTime = func() time.Time {
 	return time.Now().UTC()
 }
 
-func isNextScheduleTime(backup *repository.Backup) bool {
-	return isNextSnapshotTime(backup) || isNextMirrorTime(backup)
-}
-
-func isNextMirrorTime(backup *repository.Backup) bool {
-	// partitions are made on hourly basis
-	nextScheduledTime := backup.LastScheduledTime.Add(time.Hour)
-	return backup.Strategy == repository.Mirror &&
-		(backup.LastScheduledTime.IsZero() || nextScheduledTime.Before(getCurrentTime()))
-}
-
-func isNextSnapshotTime(backup *repository.Backup) bool {
-	nextScheduledTime := backup.LastScheduledTime.Add(time.Hour * time.Duration(backup.FrequencyInHours))
-	return backup.Strategy == repository.Snapshot && ((backup.FrequencyInHours == 0) || //is one-shot
-		(backup.LastScheduledTime.IsZero() || nextScheduledTime.Before(getCurrentTime())))
+func isNextScheduleTimeAt(backup *repository.Backup, now time.Time) bool {
+	if backup.IsOneshot() {
+		return backup.Status == repository.NotStarted && backup.LastScheduledTime.IsZero()
+	}
+	hours := uint(1)
+	switch backup.Strategy {
+	case repository.Snapshot:
+		hours = backup.FrequencyInHours
+	case repository.Mirror:
+		// Mirrors run every hour, independently of any old snapshot settings.
+	default:
+		return false
+	}
+	if backup.LastScheduledTime.IsZero() {
+		return true
+	}
+	// Older rows recorded the completion time inside a slot. Dropping its
+	// minutes and seconds keeps a slow tick from postponing the next one.
+	elapsed := now.Sub(backup.LastScheduledTime.UTC().Truncate(time.Hour))
+	return elapsed >= 0 && uint(elapsed/time.Hour) >= hours
 }

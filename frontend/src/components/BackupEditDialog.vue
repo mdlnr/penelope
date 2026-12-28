@@ -4,7 +4,7 @@ import BackupFields from "@/components/BackupFields.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { useBackup } from "@/components/useBackup";
 import { backupDraft, filterConflict, updatePayload } from "@/helpers/backupForm";
-import { backupError, isDeleted, sourceName } from "@/helpers/backups";
+import { backupError, isReadOnly, sourceName } from "@/helpers/backups";
 import { t } from "@/i18n";
 import { DefaultService, type UpdateRequest } from "@/models/api";
 import { UiButton } from "@company/ui";
@@ -29,7 +29,7 @@ function comparable(update: UpdateRequest) {
   );
 }
 const changed = computed(() => !!backup.value && (pendingFilter.value || original.value !== comparable(payload.value)));
-const readOnly = computed(() => !backup.value || isDeleted(backup.value));
+const readOnly = computed(() => !backup.value || isReadOnly(backup.value));
 const conflict = computed(() => filterConflict(draft.value));
 const canSave = computed(() => changed.value && !conflict.value && !readOnly.value && !saving.value);
 const open = computed({

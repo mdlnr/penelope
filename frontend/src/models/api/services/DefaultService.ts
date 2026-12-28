@@ -12,6 +12,7 @@ import type { SnapshotOptions } from '../models/SnapshotOptions';
 import type { SourceProject } from '../models/SourceProject';
 import type { TargetOptions } from '../models/TargetOptions';
 import type { UpdateRequest } from '../models/UpdateRequest';
+import type { UpdateResponse } from '../models/UpdateResponse';
 import type { UserResponse } from '../models/UserResponse';
 import type { CancelablePromise } from '../core/CancelablePromise';
 import { OpenAPI } from '../core/OpenAPI';
@@ -56,7 +57,7 @@ export class DefaultService {
     /**
      * Create a new backup
      * @param requestBody
-     * @returns Backup Created
+     * @returns Backup Saved. Backups in Provisioning retry destination setup before scheduling.
      * @throws ApiError
      */
     public static postBackups(
@@ -75,12 +76,12 @@ export class DefaultService {
     /**
      * Update a backup
      * @param requestBody
-     * @returns Backup OK
+     * @returns UpdateResponse OK
      * @throws ApiError
      */
     public static patchBackups(
         requestBody: UpdateRequest,
-    ): CancelablePromise<Backup> {
+    ): CancelablePromise<UpdateResponse> {
         return __request(OpenAPI, {
             method: 'PATCH',
             url: '/backups',
@@ -88,6 +89,8 @@ export class DefaultService {
             mediaType: 'application/json',
             errors: {
                 400: `Bad Request`,
+                404: `Backup not found`,
+                412: `Update could not be completed`,
             },
         });
     }
@@ -140,10 +143,20 @@ export class DefaultService {
             gcs_options?: GCSOptions;
         },
     ): CancelablePromise<{
+        /**
+         * Explains an empty estimate, including native BigQuery snapshots.
+         */
+        unavailable_reason?: string;
+        /**
+         * Monthly costs for twelve 30-day periods, or an empty list when unavailable.
+         */
         costs?: Array<{
             cost?: number;
             currency?: string;
             name?: string;
+            /**
+             * One-based forecast month.
+             */
             period?: number;
             size_in_bytes?: number;
         }>;
@@ -196,8 +209,8 @@ export class DefaultService {
     /**
      * Restore a backup
      * @param backupId Backup ID
-     * @param jobIdForTimestamp Job ID for timestamp
-     * @returns RestoreResponse Restore response
+     * @param jobIdForTimestamp Successful live job of this backup. Omit to use the latest recoverable exports.
+     * @returns RestoreResponse Available commands and an optional warning when recovery is incomplete.
      * @throws ApiError
      */
     public static getRestore(
@@ -215,6 +228,7 @@ export class DefaultService {
             },
             errors: {
                 400: `Bad Request`,
+                404: `Backup or restore point unavailable`,
             },
         });
     }
@@ -337,7 +351,7 @@ export class DefaultService {
         });
     }
     /**
-     * Clean up trashcan for backup sink
+     * Schedule cleanup of a Cloud Storage mirror trashcan
      * @param backupId Backup ID
      * @returns void
      * @throws ApiError
@@ -352,7 +366,10 @@ export class DefaultService {
                 'backupId': backupId,
             },
             errors: {
-                400: `Bad Request`,
+                400: `Backup has no available trashcan`,
+                403: `Only the project owner may schedule cleanup`,
+                404: `Backup not found`,
+                409: `Cleanup has already been scheduled or is running`,
             },
         });
     }

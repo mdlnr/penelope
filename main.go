@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 
 	"github.com/golang/glog"
 	app "github.com/ottogroup/penelope/cmd"
 	"github.com/ottogroup/penelope/pkg/config"
+	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/provider"
 	"github.com/ottogroup/penelope/pkg/secret"
 	"github.com/ottogroup/penelope/pkg/service/gcs"
@@ -27,19 +29,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	principalProvider, err := provider.NewDefaultUserProvider(bgContext, gcsClient)
+	args, err := defaultAppArguments(bgContext, gcsClient, targetPrincipalForProjectProvider)
 	if err != nil {
-		glog.Errorf("could not create PrincipalProvider: %s", err)
-		os.Exit(1)
+		glog.Exitf("configure providers: %s", err)
 	}
-
-	sinkGCPProjectProvider, err := provider.NewDefaultGCPBackupProvider(bgContext, gcsClient)
-	if err != nil {
-		glog.Errorf("could not create SinkGCPProjectProvider: %s", err)
-		os.Exit(1)
-	}
-
-	secretProvider := secret.NewEnvSecretProvider()
 
 	var tracerProvider trace.TracerProvider
 	if config.EnableTracingEnv.GetBoolOrDefault(false) {
@@ -50,13 +43,26 @@ func main() {
 		}
 	}
 
-	appStartArguments := app.AppStartArguments{
-		PrincipalProvider:                 principalProvider,
-		SinkGCPProjectProvider:            sinkGCPProjectProvider,
-		TargetPrincipalForProjectProvider: targetPrincipalForProjectProvider,
-		SecretProvider:                    secretProvider,
-		TracerProvider:                    tracerProvider,
-	}
+	args.TracerProvider = tracerProvider
+	app.Run(args)
+}
 
-	app.Run(appStartArguments)
+func defaultAppArguments(ctx context.Context, client gcs.CloudStorageClient, tokenProvider impersonate.TargetPrincipalForProjectProvider) (app.AppStartArguments, error) {
+	var args app.AppStartArguments
+	var err error
+	args.PrincipalProvider, err = provider.NewDefaultUserProvider(ctx, client)
+	if err != nil {
+		return args, fmt.Errorf("principal provider: %w", err)
+	}
+	args.SinkGCPProjectProvider, err = provider.NewDefaultGCPBackupProvider(ctx, client)
+	if err != nil {
+		return args, fmt.Errorf("sink project provider: %w", err)
+	}
+	args.SourceGCPProjectProvider, err = provider.NewDefaultSourceGCPBackupProvider(ctx, client)
+	if err != nil {
+		return args, fmt.Errorf("source project provider: %w", err)
+	}
+	args.TargetPrincipalForProjectProvider = tokenProvider
+	args.SecretProvider = secret.NewEnvSecretProvider()
+	return args, nil
 }

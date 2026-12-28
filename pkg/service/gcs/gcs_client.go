@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"cloud.google.com/go/iam"
+	"cloud.google.com/go/iam/apiv1/iampb"
 	resourcemanager "cloud.google.com/go/resourcemanager/apiv3"
 	"cloud.google.com/go/resourcemanager/apiv3/resourcemanagerpb"
 
@@ -74,7 +77,7 @@ type CloudStorageClient interface {
 	BucketUsageInBytes(ctxIn context.Context, project string, bucket string) (float64, error)
 	CreateBucket(ctxIn context.Context, bucket CloudStorageBucket) error
 	GetProject(ctxIn context.Context, projectID string) (*resourcemanagerpb.Project, error)
-	SetBucketIAMPolicy(ctxIn context.Context, bucket string, policy *iam.Policy) error
+	EnsureBucketIAMPolicy(ctxIn context.Context, bucket string, policy *iam.Policy) error
 	CreateObject(ctxIn context.Context, bucketName, objectName, content string) error
 	DeleteBucket(ctxIn context.Context, bucket string) error
 	DeleteObject(ctxIn context.Context, bucketName string, objectName string) error
@@ -104,6 +107,9 @@ func (c *defaultGcsClient) DeleteObjectWithPrefix(ctxIn context.Context, bucket 
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultGcsClient).DeleteObjectWithPrefix")
 	defer span.End()
 
+	if bucket == "" || objectPrefixName == "" {
+		return fmt.Errorf("a bucket and a nonempty prefix are required")
+	}
 	objectIterator := c.client.Bucket(bucket).Objects(ctx, &storage.Query{Prefix: objectPrefixName})
 	for {
 		objAttrs, err := objectIterator.Next()
@@ -113,7 +119,12 @@ func (c *defaultGcsClient) DeleteObjectWithPrefix(ctxIn context.Context, bucket 
 		if err != nil {
 			return errors.Wrap(err, fmt.Sprintf("DeleteObjectWithPrefix failed for bucket %s, prefix %s", bucket, objectPrefixName))
 		}
-		if err := c.client.Bucket(bucket).Object(objAttrs.Name).Delete(ctx); err != nil {
+		if !strings.HasPrefix(objAttrs.Name, objectPrefixName) || objAttrs.Generation == 0 {
+			return fmt.Errorf("unexpected object or missing generation in prefix %q", objectPrefixName)
+		}
+		// Never delete a replacement that appeared after this page was listed.
+		object := c.client.Bucket(bucket).Object(objAttrs.Name).If(storage.Conditions{GenerationMatch: objAttrs.Generation})
+		if err := object.Delete(ctx); err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
 			return errors.Wrap(err, fmt.Sprintf("DeleteObjectWithPrefix failed for bucket %s, prefix %s", bucket, objectPrefixName))
 		}
 	}
@@ -270,11 +281,44 @@ func createImpersonatedCloudStorageClient(ctxIn context.Context, targetPrincipal
 	return &defaultGcsClient{client: client, metricClient: metricClient, projectClient: projectsClient}, nil
 }
 
-func (c *defaultGcsClient) SetBucketIAMPolicy(ctxIn context.Context, bucket string, policy *iam.Policy) error {
-	_, span := otel.Tracer("").Start(ctxIn, "(*defaultGcsClient).SetBucketIAMPolicy")
+func (c *defaultGcsClient) EnsureBucketIAMPolicy(ctxIn context.Context, bucket string, policy *iam.Policy) error {
+	_, span := otel.Tracer("").Start(ctxIn, "(*defaultGcsClient).EnsureBucketIAMPolicy")
 	defer span.End()
 
-	return c.client.Bucket(bucket).IAM().SetPolicy(ctxIn, policy)
+	handle := c.client.Bucket(bucket).IAM().V3()
+	current, err := handle.Policy(ctxIn)
+	if err != nil {
+		return err
+	}
+	if !mergeBucketGrants(current, policy) {
+		return nil
+	}
+	return handle.SetPolicy(ctxIn, current)
+}
+
+// Keep unrelated grants, conditional bindings, and the policy etag intact.
+func mergeBucketGrants(current *iam.Policy3, required *iam.Policy) bool {
+	changed := false
+	for _, role := range required.Roles() {
+		var binding *iampb.Binding
+		for _, existing := range current.Bindings {
+			if existing.Role == string(role) && existing.Condition == nil {
+				binding = existing
+				break
+			}
+		}
+		if binding == nil {
+			binding = &iampb.Binding{Role: string(role)}
+			current.Bindings = append(current.Bindings, binding)
+		}
+		for _, member := range required.Members(role) {
+			if !slices.Contains(binding.Members, member) {
+				binding.Members = append(binding.Members, member)
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 // IsInitialized check if client is initialized
@@ -361,109 +405,77 @@ func (c *defaultGcsClient) UpdateBucket(ctxIn context.Context, bucket string, li
 		return fmt.Errorf("UpdateBucket get Bucket attrs failed for %s: %v", bucket, err)
 	}
 
-	var DeleteRuleSet *storage.LifecycleRule
-	var MoveToArchiveRuleSet *storage.LifecycleRule
-	for _, rule := range attributes.Lifecycle.Rules {
-		if rule.Action.Type == "Delete" {
-			DeleteRuleSet = &rule
-		}
-		if rule.Action.Type == "SetStorageClass" && rule.Action.StorageClass == "ARCHIVE" {
-			MoveToArchiveRuleSet = &rule
-		}
-	}
+	// The JSON client sends an explicit empty rule array when both policies are disabled.
+	attrs := storage.BucketAttrsToUpdate{Lifecycle: bucketLifecycle(lifetimeInDays, archiveTTM)}
 
-	AttrsToUpdate := storage.BucketAttrsToUpdate{
-		Lifecycle: &storage.Lifecycle{
-			Rules: []storage.LifecycleRule{},
-		},
-	}
-	changed := false
-	// create
-	if DeleteRuleSet == nil && lifetimeInDays > 0 {
-		ruleTTL := storage.LifecycleRule{
-			Action:    storage.LifecycleAction{Type: "Delete"},
-			Condition: storage.LifecycleCondition{AgeInDays: int64(lifetimeInDays)},
-		}
-		AttrsToUpdate.Lifecycle.Rules = append(AttrsToUpdate.Lifecycle.Rules, ruleTTL)
-		changed = true
-	}
-	if MoveToArchiveRuleSet == nil && archiveTTM > 0 {
-		ruleTTM := storage.LifecycleRule{
-			Action:    storage.LifecycleAction{Type: "SetStorageClass", StorageClass: "ARCHIVE"},
-			Condition: storage.LifecycleCondition{AgeInDays: int64(archiveTTM)},
-		}
-		AttrsToUpdate.Lifecycle.Rules = append(AttrsToUpdate.Lifecycle.Rules, ruleTTM)
-		changed = true
-	}
-
-	// keep or update
-	if lifetimeInDays > 0 && DeleteRuleSet != nil {
-		ruleTTL := storage.LifecycleRule{
-			Action:    storage.LifecycleAction{Type: "Delete"},
-			Condition: storage.LifecycleCondition{AgeInDays: int64(lifetimeInDays)},
-		}
-		AttrsToUpdate.Lifecycle.Rules = append(AttrsToUpdate.Lifecycle.Rules, ruleTTL)
-		changed = true
-	}
-	if archiveTTM > 0 && MoveToArchiveRuleSet != nil {
-		ruleTTM := storage.LifecycleRule{
-			Action:    storage.LifecycleAction{Type: "SetStorageClass", StorageClass: "ARCHIVE"},
-			Condition: storage.LifecycleCondition{AgeInDays: int64(archiveTTM)},
-		}
-		AttrsToUpdate.Lifecycle.Rules = append(AttrsToUpdate.Lifecycle.Rules, ruleTTM)
-		changed = true
-	}
-	// delete
-	if lifetimeInDays == 0 || archiveTTM == 0 {
-		changed = true
-	}
-	// delete all: workaround for case when all lifecycle rules are deleted
-	// GRPC API doesn't send empty rules struct - that's why we need to create meaningless lifecycle rule
-	if lifetimeInDays == 0 && archiveTTM == 0 {
-		ruleTTM := storage.LifecycleRule{
-			Action:    storage.LifecycleAction{Type: "SetStorageClass", StorageClass: "ARCHIVE"},
-			Condition: storage.LifecycleCondition{CreatedBefore: time.Date(2000, 1, 1, 12, 12, 12, 12, time.UTC)},
-		}
-		AttrsToUpdate.Lifecycle.Rules = append(AttrsToUpdate.Lifecycle.Rules, ruleTTM)
-	}
-
-	// update labels
+	// Only reconcile the labels owned by Penelope. Preserve operator labels.
 	if labels != nil {
-		want := labels.Labels()
-		have := attributes.Labels
-		if !labelsEqual(want, have) {
-			for k, v := range want {
-				AttrsToUpdate.SetLabel(k, v)
+		want, have := labels.Labels(), attributes.Labels
+		if owner := have[idLabel]; owner != "" && owner != want[idLabel] {
+			return fmt.Errorf("bucket %s belongs to another backup", bucket)
+		}
+		if hasLabels(want, have) {
+			current, desired := attributes.Lifecycle.Rules, attrs.Lifecycle.Rules
+			if (len(current) == 0 && len(desired) == 0) || reflect.DeepEqual(current, desired) {
+				return nil
 			}
-			for k := range have {
-				if _, ok := want[k]; !ok {
-					AttrsToUpdate.DeleteLabel(k)
+		} else {
+			for k, v := range want {
+				if existing, ok := have[k]; !ok || existing != v {
+					attrs.SetLabel(k, v)
 				}
 			}
-			changed = true
 		}
 	}
 
-	if changed {
-		glog.Infof("updating Bucket %s with Lifecycle attributes %v", bucket, AttrsToUpdate.Lifecycle)
-		_, err := c.client.Bucket(bucket).Update(ctx, AttrsToUpdate)
-		if err != nil {
-			return fmt.Errorf("Bucket.Update failed with lifecycle rules %v: %v", AttrsToUpdate.Lifecycle.Rules, err)
-		}
+	handle := c.client.Bucket(bucket)
+	if attributes.MetaGeneration > 0 {
+		handle = handle.If(storage.BucketConditions{MetagenerationMatch: attributes.MetaGeneration})
+	}
+	if _, err = handle.Update(ctx, attrs); err != nil {
+		return fmt.Errorf("update lifecycle for bucket %s: %w", bucket, err)
 	}
 	return nil
 }
 
-func labelsEqual(want, have map[string]string) bool {
-	if len(want) != len(have) {
-		return false
+func bucketLifecycle(lifetimeInDays, archiveTTM uint) *storage.Lifecycle {
+	lifecycle := &storage.Lifecycle{}
+	if lifetimeInDays > 0 {
+		lifecycle.Rules = append(lifecycle.Rules, storage.LifecycleRule{Action: storage.LifecycleAction{Type: "Delete"}, Condition: storage.LifecycleCondition{AgeInDays: int64(lifetimeInDays)}})
 	}
+	if archiveTTM > 0 {
+		lifecycle.Rules = append(lifecycle.Rules, storage.LifecycleRule{Action: storage.LifecycleAction{Type: "SetStorageClass", StorageClass: "ARCHIVE"}, Condition: storage.LifecycleCondition{AgeInDays: int64(archiveTTM)}})
+	}
+	return lifecycle
+}
+
+func hasLabels(want, have map[string]string) bool {
 	for k, v := range want {
 		if hv, ok := have[k]; !ok || hv != v {
 			return false
 		}
 	}
 	return true
+}
+
+// DualRegionLocation returns the GCS location code and whether the two
+// component regions must be sent in a custom placement configuration.
+// The supported regions are listed at https://cloud.google.com/storage/docs/locations.
+func DualRegionLocation(primary, secondary string) (code string, custom bool) {
+	a, b := strings.ToLower(primary), strings.ToLower(secondary)
+	if a > b {
+		a, b = b, a
+	}
+	switch {
+	case a == "europe-north1" && b == "europe-west4":
+		return "EUR4", false
+	case a == "europe-west10" && b == "europe-west3":
+		return "DE", true
+	case a == "europe-west12" && b == "europe-west8":
+		return "IT", true
+	default:
+		return "EU", true
+	}
 }
 
 // CreateBucket create new bucket in a given project
@@ -479,31 +491,22 @@ func (c *defaultGcsClient) CreateBucket(ctxIn context.Context, bucket CloudStora
 			Enabled: config.UniformBucketLevelAccess.GetBoolOrDefault(false),
 		},
 	}
-	bucketAttrs.Lifecycle = storage.Lifecycle{}
+	bucketAttrs.Lifecycle = *bucketLifecycle(bucket.LifetimeInDays, bucket.ArchiveTTM)
 
-	if bucket.DualLocation == "" {
-		bucketAttrs.Location = bucket.Location
-	} else {
-		bucketAttrs.Location = "eu"
-		bucketAttrs.CustomPlacementConfig = &storage.CustomPlacementConfig{
-			DataLocations: []string{bucket.Location, bucket.DualLocation},
-		}
+	// Penelope's REGIONAL tier is standard storage. GCS only accepts the
+	// legacy REGIONAL spelling for single-region buckets.
+	if (bucket.DualLocation != "" || strings.EqualFold(bucket.Location, "eu")) && strings.EqualFold(bucket.StorageClass, "REGIONAL") {
+		bucketAttrs.StorageClass = "STANDARD"
 	}
-
-	if bucket.ArchiveTTM > 0 {
-		ruleTTM := storage.LifecycleRule{
-			Action:    storage.LifecycleAction{Type: "SetStorageClass", StorageClass: "ARCHIVE"},
-			Condition: storage.LifecycleCondition{AgeInDays: int64(bucket.ArchiveTTM)},
+	bucketAttrs.Location = bucket.Location
+	if bucket.DualLocation != "" {
+		code, custom := DualRegionLocation(bucket.Location, bucket.DualLocation)
+		bucketAttrs.Location = code
+		if custom {
+			bucketAttrs.CustomPlacementConfig = &storage.CustomPlacementConfig{
+				DataLocations: []string{bucket.Location, bucket.DualLocation},
+			}
 		}
-		bucketAttrs.Lifecycle.Rules = append(bucketAttrs.Lifecycle.Rules, ruleTTM)
-	}
-
-	if bucket.LifetimeInDays > 0 {
-		ruleTTL := storage.LifecycleRule{
-			Action:    storage.LifecycleAction{Type: "Delete"},
-			Condition: storage.LifecycleCondition{AgeInDays: int64(bucket.LifetimeInDays)},
-		}
-		bucketAttrs.Lifecycle.Rules = append(bucketAttrs.Lifecycle.Rules, ruleTTL)
 	}
 
 	err := c.client.Bucket(bucket.Bucket).Create(ctx, bucket.Project, &bucketAttrs)
@@ -537,6 +540,7 @@ func (c *defaultGcsClient) ReadObject(ctxIn context.Context, bucketName, objectN
 		return nil, fmt.Errorf("unable to open file from bucket %q, file %q: %v", bucketName, objectName, err)
 	}
 
+	defer rc.Close()
 	slurp, err := io.ReadAll(rc)
 	if err != nil {
 		return nil, fmt.Errorf("unable to read data from bucket %q, file %q: %v", bucketName, objectName, err)
@@ -609,11 +613,32 @@ func (c *defaultGcsClient) MoveObject(ctxIn context.Context, bucketName, oldObje
 	defer span.End()
 
 	bucket := c.client.Bucket(bucketName)
-	_, err := bucket.Object(newObjectName).CopierFrom(bucket.Object(oldObjectName)).Run(ctx)
-	if nil != err {
-		return errors.Wrapf(err, "CopierFrom failed for object %s", oldObjectName)
+	source := bucket.Object(oldObjectName)
+	destination := bucket.Object(newObjectName)
+	attrs, err := source.Attrs(ctx)
+	if err == nil {
+		if attrs.Generation == 0 {
+			return fmt.Errorf("cannot move object %s without a generation", oldObjectName)
+		}
+		source = source.If(storage.Conditions{GenerationMatch: attrs.Generation})
+		_, err = destination.CopierFrom(source).Run(ctx)
 	}
-	return c.DeleteObject(ctx, bucketName, oldObjectName)
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		// The move may have completed before its database record was saved.
+		// Only report the object missing if the destination is missing too.
+		_, err = destination.Attrs(ctx)
+		return errors.Wrapf(err, "checking move destination %s", newObjectName)
+	}
+	if err != nil {
+		return errors.Wrapf(err, "copying object %s", oldObjectName)
+	}
+	// A concurrent transfer may already have replaced this path. The copied
+	// generation is in the trashcan and the replacement must remain live.
+	err = source.Delete(ctx)
+	if errors.Is(err, storage.ErrObjectNotExist) || hasHTTPCode(err, http.StatusPreconditionFailed) {
+		return nil
+	}
+	return err
 }
 
 // GetBuckets list all buckets that belongs to a given project

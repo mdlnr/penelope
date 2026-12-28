@@ -498,7 +498,7 @@ func TestDefaultJobRepository_GetBackupRestoreJobs(t *testing.T) {
 		{ID: "backup-id-1", Strategy: Mirror},
 	}
 	jobs := []Job{
-		{ID: "job-id-1", BackupID: "backup-id-1", Status: Scheduled, Type: BigQuery, Source: "partition$20190102", EntityAudit: EntityAudit{CreatedTimestamp: time.Now().Add(1 * time.Hour)}},
+		{ID: "job-id-1", BackupID: "backup-id-1", Status: FinishedOk, Type: BigQuery, Source: "partition$20190102", EntityAudit: EntityAudit{CreatedTimestamp: time.Now().Add(1 * time.Hour)}},
 		{ID: "job-id-2", BackupID: "backup-id-1", Status: Scheduled, Type: BigQuery, Source: "partition$20190101", EntityAudit: EntityAudit{CreatedTimestamp: time.Now()}},
 	}
 	metadata := []SourceMetadata{

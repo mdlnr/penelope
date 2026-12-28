@@ -7,7 +7,7 @@ import {
   backupSchedule,
   bigqueryLink,
   cloudStorageLink,
-  isDeleted,
+  isReadOnly,
   projectLink,
   sourceName,
   statusLabels,
@@ -229,11 +229,11 @@ function updated() {
           ><Eye aria-hidden="true"
         /></UiButton>
         <UiButton
-          :title="isDeleted(row) ? t('backup.readOnly') : t('backup.edit')"
+          :title="isReadOnly(row) ? t('backup.readOnly') : t('backup.edit')"
           :aria-label="t('backup.editFor', { name: sourceName(row) || row.id })"
           size="icon"
           variant="ghost"
-          :disabled="loading || isDeleted(row) || !row.id"
+          :disabled="loading || isReadOnly(row) || !row.id"
           @click="editId = row.id"
           ><Pencil aria-hidden="true"
         /></UiButton>

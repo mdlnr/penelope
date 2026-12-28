@@ -7,6 +7,11 @@ services:
       POSTGRES_DB: backupdatabase
       POSTGRES_USER: backupuser
       POSTGRES_PASSWORD: backupuserpassword
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U backupuser -d backupdatabase"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     volumes:
       - ./resources/migrations:/docker-entrypoint-initdb.d
 
@@ -14,14 +19,15 @@ services:
     container_name: penelepe-go
     image: golang:1.27.5
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     ports:
-      - 8080:8080
+      - 127.0.0.1:8080:8080
     environment:
       GOOGLE_APPLICATION_CREDENTIALS: /go/src/app/resources/credentials/gsa-key.json
       GCP_PROJECT_ID: <GCP_PROJECT_ID>
       PENELOPE_PORT: 8080
-      STATIC_FILES_PATH: /go/src/app/static/ui
+      STATIC_FILES_PATH: /go/src/app/frontend/dist
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: backupdatabase
@@ -30,8 +36,10 @@ services:
       IS_PROVIDER_LOCAL: 'true'
       DEFAULT_PROVIDER_BUCKET: /go/src/app/resources/provider
       DEFAULT_BACKUP_SINK_PROVIDER_FOR_PROJECT_FILE_PATH: backup-provider.yaml
+      DEFAULT_GCP_SOURCE_PROJECT_PROVIDER_FILE_PATH: source-projects.yaml
       DEFAULT_USER_PRINCIPAL_PROVIDER_FILE_PATH: user-provider.yaml
-      SET_TEST_USER: test@example.com
+      DEV_MODE: '${DEV_MODE:-false}'
+      SET_TEST_USER: '${SET_TEST_USER:-}'
       DEFAULT_PROVIDER_IMPERSONATE_GOOGLE_SERVICE_ACCOUNT: <GOOGLE_SERVICE_ACCOUNT>
       COMPANY_DOMAINS: 'example.com'
       DEFAULT_BUCKET_STORAGE_CLASS: REGIONAL
@@ -40,7 +48,7 @@ services:
       PENELOPE_TRACING: 'false'
       PENELOPE_TRACING_METRICS_PREFIX: 'penelope'
       CORS_ALLOWED_METHODS: 'POST, PATCH, GET'
-      CORS_ALLOWED_ORIGIN: '*'
+      CORS_ALLOWED_ORIGIN: 'http://localhost:8080'
       CORS_ALLOWED_HEADERS: 'Accept, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization'
       TASKS_VALIDATION_HTTP_HEADER_NAME: 'X-Appengine-Cron'
       TASKS_VALIDATION_HTTP_HEADER_VALUE: 'true'

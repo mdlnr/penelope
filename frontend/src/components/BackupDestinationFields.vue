@@ -27,12 +27,17 @@ watch(
     if (!allowed) draft.value.bigquery_options.use_native_table_snapshots = false;
   },
 );
-watch(
-  () => draft.value.target.region,
-  (region) => {
-    if (region === draft.value.target.dual_region) draft.value.target.dual_region = undefined;
-  },
-);
+const secondaryRegions = computed(() => {
+  const primary = draft.value.target.region?.toLowerCase();
+  if (!primary || primary === "eu") return [];
+  return (storage.data?.regions ?? []).filter(
+    (region) => region.toLowerCase() !== "eu" && region.toLowerCase() !== primary,
+  );
+});
+watch(secondaryRegions, (choices) => {
+  const selected = draft.value.target.dual_region;
+  if (selected && !choices.includes(selected)) draft.value.target.dual_region = undefined;
+});
 </script>
 
 <template>
@@ -85,7 +90,8 @@ watch(
           <UiSelect
             :label="t('form.secondRegion')"
             :help="t('form.secondRegionHelp')"
-            :options="storage.data?.regions.filter((region) => region !== draft.target.region) ?? []"
+            :options="secondaryRegions"
+            :disabled="!secondaryRegions.length"
             :placeholder="t('form.none')"
             v-model="draft.target.dual_region"
           />

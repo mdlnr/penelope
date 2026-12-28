@@ -3,10 +3,13 @@
 /* tslint:disable */
 /* eslint-disable */
 export enum BackupStatus {
+    PROVISIONING = 'Provisioning',
     NOT_STARTED = 'NotStarted',
     PREPARED = 'Prepared',
     RUNNING = 'Running',
     FINISHED = 'Finished',
+    FAILED = 'Failed',
+    INCOMPLETE = 'Incomplete',
     PAUSED = 'Paused',
     TO_DELETE = 'ToDelete',
     BACKUP_DELETED = 'BackupDeleted',

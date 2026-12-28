@@ -130,25 +130,6 @@ func checkRegionIsValid(w http.ResponseWriter, region string, body string) bool 
 	return true
 }
 
-func checkDualRegionIsValid(w http.ResponseWriter, region string, body string) bool {
-	validRegion := region == ""
-	for _, r := range processor.Regions {
-		if r.EqualTo(region) {
-			validRegion = true
-			break
-		}
-	}
-
-	if !validRegion {
-		logMsg := fmt.Sprintf("Error invalid dual region %s\n body: %s", region, body)
-		respMsg := "Provided invalid dual region: " + region
-		prepareResponse(w, logMsg, respMsg, http.StatusBadRequest)
-		return false
-	}
-
-	return true
-}
-
 func checkStorageClassIsValid(w http.ResponseWriter, storageClass string, body string) bool {
 	if storageClass == "" { // this will fall back to default
 		return true
@@ -205,32 +186,35 @@ func checkRecoveryPointsAreValid(w http.ResponseWriter, recoveryPointObjective, 
 }
 
 func validateCreateRequest(w http.ResponseWriter, request requestobjects.CreateRequest, body string) bool {
-	if !checkMandatoryFieldsAreSet(w, getUnsetMandatoryFields(request), body) {
+	return validateBackupOptions(w, request, body) &&
+		checkRecoveryPointsAreValid(w, request.RecoveryPointObjective, request.RecoveryTimeObjective)
+}
+
+// Creation and both previews must accept the same source and destination.
+func validateBackupOptions(w http.ResponseWriter, request requestobjects.CreateRequest, body string) bool {
+	if !checkMandatoryFieldsAreSet(w, getUnsetMandatoryFields(request), body) ||
+		!checkStrategyIsValid(w, request.Strategy, body) ||
+		!checkTypeIsValid(w, request.Type, body) ||
+		!checkSourceOptionsAreValid(w, request) {
 		return false
 	}
-
-	if !checkStrategyIsValid(w, request.Strategy, body) {
-		return false
-	}
-
-	if !checkTypeIsValid(w, request.Type, body) {
-		return false
-	}
-
-	if !request.BigQueryOptions.UseNativeTableSnapshots {
-		if !checkRegionIsValid(w, request.TargetOptions.Region, body) ||
-			!checkDualRegionIsValid(w, request.TargetOptions.Region, body) ||
-			!checkStorageClassIsValid(w, request.TargetOptions.StorageClass, body) {
+	if request.BigQueryOptions.UseNativeTableSnapshots {
+		if !repository.BigQuery.EqualTo(request.Type) || !repository.Snapshot.EqualTo(request.Strategy) {
+			const msg = "Native snapshots require a BigQuery snapshot backup"
+			prepareResponse(w, msg, msg, http.StatusBadRequest)
 			return false
 		}
+		return true
 	}
 
-	if !checkSourceOptionsAreValid(w, request) {
+	target := request.TargetOptions
+	if !checkRegionIsValid(w, target.Region, body) {
 		return false
 	}
-
-	if !checkRecoveryPointsAreValid(w, request.RecoveryPointObjective, request.RecoveryTimeObjective) {
+	if target.DualRegion != "" && !processor.ValidDualRegion(target.Region, target.DualRegion) {
+		msg := "Provided invalid dual region: " + target.DualRegion
+		prepareResponse(w, msg, msg, http.StatusBadRequest)
 		return false
 	}
-	return true
+	return checkStorageClassIsValid(w, target.StorageClass, body)
 }

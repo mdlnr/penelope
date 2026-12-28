@@ -1,8 +1,11 @@
 .idea
 penelope-iap.json
 node_modules
+.pnpm-store
 vite.local-http-headers.json
 /frontend/catalog/dist/
 /frontend/packages/ui/dist/
 
 /frontend/demo/output/
+/frontend/dist/
+/resources/credentials/gsa-key.json

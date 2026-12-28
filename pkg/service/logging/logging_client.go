@@ -3,7 +3,7 @@ package logging
 import (
 	"context"
 	"fmt"
-	"regexp"
+	"strings"
 	"time"
 
 	"github.com/golang/glog"
@@ -89,19 +89,22 @@ func (b BucketObjectEvent) String() string {
 // IterateOverBucketObjectEvents reads events log for a given bucket
 func (l *DefaultLoggingClient) IterateOverBucketObjectEvents(ctxIn context.Context, backup *repository.Backup, bucketName string, timestampStart time.Time, iterationDeadline time.Time, consumeFunc func(obj []BucketObjectEvent, eventType ObjectEvent) error) (time.Time, error) {
 	timestampEnd := backup.LastScheduledTime
+	if !timestampEnd.After(timestampStart) {
+		return timestampStart, nil
+	}
 
 	filter := fmt.Sprintf("logName=\"projects/%s/logs/cloudaudit.googleapis.com%%2Fdata_access\" AND "+
 		"resource.type=\"gcs_bucket\" AND resource.labels.bucket_name=\"%s\" AND "+
 		"protoPayload.methodName=(\"storage.objects.delete\" OR \"storage.objects.create\") AND  "+
 		"NOT protoPayload.resourceName:\".temp-beam\" AND  "+
-		"timestamp > \"%s\" AND timestamp < \"%s\"", l.srcProjectID, bucketName,
+		"timestamp > \"%s\" AND timestamp <= \"%s\"", l.srcProjectID, bucketName,
 		timestampStart.Format(time.RFC3339Nano), timestampEnd.Format(time.RFC3339Nano))
 
-	includePaths := prepareBucketPaths(backup.SinkOptions.Sink, backup.CloudStorageOptions.IncludePath)
+	includePaths := prepareBucketPaths(bucketName, backup.CloudStorageOptions.IncludePath)
 	if 0 < len(includePaths) {
 		filter += fmt.Sprintf(" AND (%s)", includePaths)
 	}
-	excludePaths := prepareBucketPaths(backup.SinkOptions.Sink, backup.CloudStorageOptions.ExcludePath)
+	excludePaths := prepareBucketPaths(bucketName, backup.CloudStorageOptions.ExcludePath)
 	if 0 < len(excludePaths) {
 		filter += fmt.Sprintf(" AND (NOT (%s))", excludePaths)
 	}
@@ -113,13 +116,23 @@ func (l *DefaultLoggingClient) IterateOverBucketObjectEvents(ctxIn context.Conte
 		PageSize:      PageSize,
 	}
 
-	objectPattern := regexp.MustCompile(fmt.Sprintf("projects/_/buckets/%s/objects/(.*)", bucketName))
+	objectPrefix := "projects/_/buckets/" + bucketName + "/objects/"
 	it := l.client.ListLogEntries(ctxIn, pb)
 
 	lastTimestamp := timestampStart
 	iterationStartTime := time.Now()
 	var eventsBatched []BucketObjectEvent
-	lastEventType := Create
+	flush := func() error {
+		if len(eventsBatched) == 0 {
+			return nil
+		}
+		if err := consumeFunc(eventsBatched, eventsBatched[0].Type); err != nil {
+			return errors.Wrap(err, "error during consuming event")
+		}
+		lastTimestamp = eventsBatched[len(eventsBatched)-1].Timestamp
+		eventsBatched = nil
+		return nil
+	}
 
 	const MaxBatchEvents = 2000
 	const QuotaPeriodOneMinuteInSeconds = 60
@@ -137,6 +150,10 @@ func (l *DefaultLoggingClient) IterateOverBucketObjectEvents(ctxIn context.Conte
 		resp, err := it.Next()
 		loggingQuota.Increment()
 		if err == iterator.Done {
+			// Only advance over an empty interval when all pages were read.
+			if len(eventsBatched) == 0 && lastTimestamp.Equal(timestampStart) {
+				lastTimestamp = timestampEnd
+			}
 			break
 		}
 		if err != nil {
@@ -151,48 +168,43 @@ func (l *DefaultLoggingClient) IterateOverBucketObjectEvents(ctxIn context.Conte
 		if err != nil {
 			return lastTimestamp, errors.Wrapf(err, "could not UnmarshalAny log entry field protoPayload `%v` to ", logEntryProtoPayload.Value)
 		}
+		if auditLog.GetStatus().GetCode() != 0 {
+			// A failed request did not change the source object.
+			continue
+		}
 		if auditLog.MethodName == "" || auditLog.ResourceName == "" {
-			// MethodName && ResourceName are always present thus can't be empty
-			return lastTimestamp, errors.Wrapf(err, "MethodName[%s] or ResourceName[%s] is empty", auditLog.MethodName, auditLog.ResourceName)
+			return lastTimestamp, errors.Errorf("MethodName[%s] or ResourceName[%s] is empty", auditLog.MethodName, auditLog.ResourceName)
 		}
-		objectName := objectPattern.FindStringSubmatch(auditLog.ResourceName)
-		if len(objectName) > 1 {
-			var eventType ObjectEvent
-			if auditLog.MethodName == "storage.objects.delete" {
-				eventType = Delete
-			} else if auditLog.MethodName == "storage.objects.create" {
-				eventType = Create
-			}
-
-			eventTimestamp := time.Unix(resp.Timestamp.Seconds, int64(resp.Timestamp.Nanos)).UTC()
-
-			event := BucketObjectEvent{
-				ResourceName: auditLog.ResourceName,
-				ObjectName:   objectName[len(objectName)-1],
-				Timestamp:    eventTimestamp,
-				Type:         eventType,
-			}
-			if event.Type != lastEventType || len(eventsBatched) > MaxBatchEvents {
-				err = consumeFunc(eventsBatched, lastEventType)
-				if err != nil {
-					return lastTimestamp, errors.Wrap(err, "error during consuming event")
-				}
-				eventsBatched = []BucketObjectEvent{}
-				lastTimestamp = eventTimestamp
-				lastEventType = event.Type
-			}
-			eventsBatched = append(eventsBatched, event)
+		objectName, ok := strings.CutPrefix(auditLog.ResourceName, objectPrefix)
+		if !ok || objectName == "" {
+			continue
 		}
+		var eventType ObjectEvent
+		switch auditLog.MethodName {
+		case "storage.objects.delete":
+			eventType = Delete
+		case "storage.objects.create":
+			eventType = Create
+		default:
+			continue
+		}
+		if err := resp.Timestamp.CheckValid(); err != nil {
+			return lastTimestamp, errors.Wrap(err, "invalid bucket event timestamp")
+		}
+		if len(eventsBatched) > 0 && (eventType != eventsBatched[0].Type || len(eventsBatched) >= MaxBatchEvents) {
+			if err := flush(); err != nil {
+				return lastTimestamp, err
+			}
+		}
+		eventsBatched = append(eventsBatched, BucketObjectEvent{
+			ResourceName: auditLog.ResourceName,
+			ObjectName:   objectName,
+			Timestamp:    resp.Timestamp.AsTime(),
+			Type:         eventType,
+		})
 	}
-	if 0 < len(eventsBatched) {
-		err := consumeFunc(eventsBatched, lastEventType)
-		if err != nil {
-			return lastTimestamp, errors.Wrap(err, "error during consuming event")
-		}
-		lastTimestamp = eventsBatched[len(eventsBatched)-1].Timestamp
-	}
-	if lastTimestamp == timestampStart {
-		lastTimestamp = timestampEnd
+	if err := flush(); err != nil {
+		return lastTimestamp, err
 	}
 	if lastTimestamp.After(iterationStartTime) {
 		lastTimestamp = iterationStartTime
@@ -256,7 +268,7 @@ func (l *requestPerPeriodQuota) reset() {
 func prepareBucketPaths(bucket string, prefixes []string) (paths string) {
 	if 0 < len(prefixes) {
 		for index, prefix := range prefixes {
-			paths += fmt.Sprintf("protoPayload.resourceName:\"projects/_/buckets/%s/objects/%s\"", bucket, prefix)
+			paths += fmt.Sprintf("protoPayload.resourceName:%q", "projects/_/buckets/"+bucket+"/objects/"+prefix)
 			if index < (len(prefixes) - 1) {
 				paths += " OR "
 			}
