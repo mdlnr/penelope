@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -8,8 +9,23 @@ import (
 	"github.com/ottogroup/penelope/pkg/requestobjects"
 	bq "github.com/ottogroup/penelope/pkg/service/bigquery"
 	"github.com/ottogroup/penelope/pkg/service/billing"
+	"github.com/ottogroup/penelope/pkg/service/gcs"
 	"github.com/stretchr/testify/require"
 )
+
+type unmeasuredBucket struct{ gcs.CloudStorageClient }
+
+func (unmeasuredBucket) BucketUsageInBytes(context.Context, string, string) (float64, error) {
+	return 0, gcs.ErrBucketUsageUnavailable
+}
+
+func TestMissingBucketSizeDoesNotProduceFreeEstimate(t *testing.T) {
+	calculator := cloudStorageCalculator{storageClient: unmeasuredBucket{}}
+	result, err := calculator.calculateCost(t.Context(), &requestobjects.CalculateRequest{})
+	require.NoError(t, err)
+	require.Empty(t, result.Costs)
+	require.Contains(t, result.UnavailableReason, "Cloud Monitoring")
+}
 
 type fixedPrices struct {
 	billing.Client

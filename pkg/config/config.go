@@ -50,6 +50,8 @@ const (
 	TasksValidationHTTPHeaderValue                    EnvKey = "TASKS_VALIDATION_HTTP_HEADER_VALUE"
 	TasksValidationAllowedIPAddresses                 EnvKey = "TASKS_VALIDATION_ALLOWED_IP_ADDRESSES"
 	UniformBucketLevelAccess                          EnvKey = "UNIFORM_BUCKET_LEVEL_ACCESS"
+	StorageAuditLogView                               EnvKey = "PENELOPE_STORAGE_AUDIT_LOG_VIEW"
+	KeepBigQueryJobHistory                            EnvKey = "PENELOPE_KEEP_BIGQUERY_JOB_HISTORY"
 )
 
 func (e EnvKey) String() string {

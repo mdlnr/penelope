@@ -109,8 +109,11 @@ func (l *DefaultLoggingClient) IterateOverBucketObjectEvents(ctxIn context.Conte
 		filter += fmt.Sprintf(" AND (NOT (%s))", excludePaths)
 	}
 	const PageSize = 1000
+	// A filtered view lets a Mirror worker track Storage changes without
+	// permission to read unrelated private audit logs in the source project.
+	resource := config.StorageAuditLogView.GetOrDefault("projects/" + l.srcProjectID)
 	pb := &loggingpb.ListLogEntriesRequest{
-		ResourceNames: []string{fmt.Sprintf("projects/%s", l.srcProjectID)},
+		ResourceNames: []string{resource},
 		OrderBy:       "timestamp asc", //this is necessary for integrity
 		Filter:        filter,
 		PageSize:      PageSize,

@@ -13,6 +13,7 @@ import (
 )
 
 func TestNativeCleanupRetriesOnlyUnfinishedSnapshots(t *testing.T) {
+	t.Setenv("PENELOPE_KEEP_BIGQUERY_JOB_HISTORY", "true")
 	ctx := t.Context()
 	httpMockHandler.Start()
 	defer httpMockHandler.Stop()
@@ -28,7 +29,18 @@ func TestNativeCleanupRetriesOnlyUnfinishedSnapshots(t *testing.T) {
 	require.NoError(t, err)
 	defer deleteBackup(backup.ID)
 	defer dropJobs(backup.ID)
-	require.NoError(t, jobs.AddJob(ctx, &repository.Job{ID: "job-1", BackupID: backup.ID, Source: "orders", Type: repository.BigQuery, Status: repository.FinishedOk}))
+	require.NoError(t, jobs.AddJob(ctx, &repository.Job{
+		ID: "job-1", BackupID: backup.ID, Source: "orders", Type: repository.BigQuery, Status: repository.FinishedOk,
+		ForeignJobID: repository.ForeignJobID{BigQueryID: "keep-job-history"},
+	}))
+	const jobURL = "=~/jobs/keep-job-history"
+	for _, method := range []string{"GET", "DELETE"} {
+		httpmock.RegisterResponder(method, jobURL, func(req *http.Request) (*http.Response, error) {
+			t.Errorf("unexpected access to remote job metadata: %s %s", req.Method, req.URL.Path)
+			return httpmock.NewStringResponse(http.StatusForbidden, "{}"), nil
+		})
+		defer httpmock.RegisterResponder(method, jobURL, nil)
+	}
 	service, err := newCleanupExpiredSinkService(ctx, &MockImpersonatedTokenConfigProvider{}, credentials)
 	require.NoError(t, err)
 	var paths []string

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/golang/glog"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
@@ -16,6 +17,7 @@ import (
 )
 
 type reconcileService struct {
+	pendingOnly                       bool
 	ctx                               context.Context
 	db                                repository.BackupRepository
 	targetPrincipalForProjectProvider impersonate.TargetPrincipalForProjectProvider
@@ -39,9 +41,18 @@ func (j *reconcileService) Run(ctxIn context.Context) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*reconcileService).Run")
 	defer span.End()
 
-	backups, err := j.db.GetBackups(ctx, repository.BackupFilter{})
+	var backups []*repository.Backup
+	var err error
+	if j.pendingOnly {
+		backups, err = j.db.GetByBackupStatus(ctx, repository.Provisioning)
+	} else {
+		backups, err = j.db.GetBackups(ctx, repository.BackupFilter{})
+	}
 	if err != nil {
 		glog.Errorf("could not get list of backups: %s", err)
+		return
+	}
+	if len(backups) == 0 {
 		return
 	}
 	glog.Infof("[START] Reconcile backup")
@@ -49,6 +60,10 @@ func (j *reconcileService) Run(ctxIn context.Context) {
 	var successBackups []string
 	for _, candidate := range backups {
 		if !canReconcile(candidate) {
+			continue
+		}
+		// Give the original create request time to finish before retrying.
+		if j.pendingOnly && time.Since(candidate.CreatedTimestamp) < time.Minute {
 			continue
 		}
 		// Reconciling preceding backups can take a long time. Never use a
@@ -59,7 +74,7 @@ func (j *reconcileService) Run(ctxIn context.Context) {
 			failedBackups = append(failedBackups, candidate.ID)
 			continue
 		}
-		if !canReconcile(backup) {
+		if !canReconcile(backup) || (j.pendingOnly && backup.Status != repository.Provisioning) {
 			continue
 		}
 		if backup.UsesCloudStorageSink() {

@@ -31,6 +31,8 @@ const (
 	CleanupTrashcans = "cleanup_trashcans"
 	// Reconcile is handled by task that make user that backup settings are in sync
 	Reconcile = "reconcile"
+	// RetryProvisioning repairs only pending destinations after initial setup.
+	RetryProvisioning = "retry_provisioning"
 	// Maintenance is handling ad-hoc tasks
 	Maintenance = "maintenance"
 )
@@ -42,87 +44,59 @@ type TaskRunner interface {
 
 // RunTask triggers specified task
 func RunTask(task string, tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialsProvider secret.SecretProvider) {
-	background := context.TODO()
-	ctx, span := otel.Tracer("").Start(background, fmt.Sprintf("RunTask/%s", task))
-	defer span.End()
+	if err := RunTaskContext(context.Background(), task, tokenSourceProvider, credentialsProvider); err != nil {
+		glog.Errorf("running %s: %v", task, err)
+	}
+}
 
+// RunTaskContext waits for the task to finish. Individual backup failures are
+// recorded by the task, while setup and worker errors go back to the caller.
+func RunTaskContext(parent context.Context, task string, tokenSourceProvider impersonate.TargetPrincipalForProjectProvider, credentialsProvider secret.SecretProvider) error {
+	ctx, span := otel.Tracer("").Start(parent, fmt.Sprintf("RunTask/%s", task))
+	defer span.End()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	glog.Infof("Running task for action %s", task)
 
+	var runner TaskRunner
+	var err error
 	switch task {
 	case RunNewJobs:
-		service, err := newJobScheduleService(ctx, tokenSourceProvider, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new JobScheduleService: %s", err)
-			return
-		}
-		service.Run(ctx)
+		runner, err = newJobScheduleService(ctx, tokenSourceProvider, credentialsProvider)
 	case CheckJobsStatus:
-		service, err := newJobStatusService(ctx, tokenSourceProvider, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new JobStatusService: %s", err)
-			return
-		}
-		service.Run(ctx)
+		runner, err = newJobStatusService(ctx, tokenSourceProvider, credentialsProvider)
 	case CheckOneShotBackupsStatus:
-		service, err := newOneShotBackupStatusService(ctx, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new BackupStatusService: %s", err)
-			return
-		}
-		service.Run(ctx)
+		runner, err = newOneShotBackupStatusService(ctx, credentialsProvider)
 	case CleanupExpiredSinks:
-		service, err := newCleanupExpiredSinkService(ctx, tokenSourceProvider, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new CleanupBackupService: %s", err)
-			return
-		}
-		service.Run(ctx)
+		runner, err = newCleanupExpiredSinkService(ctx, tokenSourceProvider, credentialsProvider)
 	case PrepareBackupJobs:
-		service, err := newPrepareBackupJobsService(ctx, tokenSourceProvider, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new PrepareBackupJobsService: %s", err)
-			return
-		}
-		service.Run(ctx)
+		runner, err = newPrepareBackupJobsService(ctx, tokenSourceProvider, credentialsProvider)
 	case CheckJobsStuck:
-		service, err := newJobsStuckService(ctx, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new JobStuckService: %s", err)
-			return
-		}
-		service.Run(ctx)
+		runner, err = newJobsStuckService(ctx, credentialsProvider)
 	case RescheduleJobsWithQuotaError:
-		service, err := newRescheduleJobsWithQuotaError(ctx, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new RescheduleJobsWithQuotaErrorService: %s", err)
-			return
-		}
-		service.Run(ctx)
+		runner, err = newRescheduleJobsWithQuotaError(ctx, credentialsProvider)
 	case CleanupTrashcans:
-		service, err := newCleanupTrashcansService(ctx, tokenSourceProvider, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new CleanupTrashcansService: %s", err)
-			return
+		runner, err = newCleanupTrashcansService(ctx, tokenSourceProvider, credentialsProvider)
+	case Reconcile, RetryProvisioning:
+		reconciler, initErr := newReconcileService(ctx, tokenSourceProvider, credentialsProvider)
+		if initErr != nil {
+			return initErr
 		}
-		service.Run(ctx)
-	case Reconcile:
-		service, err := newReconcileService(ctx, tokenSourceProvider, credentialsProvider)
-		if err != nil {
-			glog.Errorf("could not instantiate new ReconcileService: %s", err)
-			return
-		}
-		service.Run(ctx)
+		reconciler.pendingOnly = task == RetryProvisioning
+		runner = reconciler
 	case Maintenance:
-		service, err := newMaintenanceService(ctx, tokenSourceProvider, credentialsProvider)
+		worker, err := newMaintenanceService(ctx, tokenSourceProvider, credentialsProvider)
 		if err != nil {
-			glog.Errorf("could not instantiate new MaintenanceWorker: %s", err)
-			return
+			return err
 		}
-		err = service.Run(ctx)
-		if err != nil {
-			glog.Errorf("error running MaintenanceWorker: %s", err)
-		}
+		return worker.Run(ctx)
 	default:
-		glog.Warningf("no Service found for action: %s", task)
+		return fmt.Errorf("unknown task %q", task)
 	}
+	if err != nil {
+		return fmt.Errorf("initialize %s: %w", task, err)
+	}
+	runner.Run(ctx)
+	return ctx.Err()
 }

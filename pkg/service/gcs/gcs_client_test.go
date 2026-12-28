@@ -5,12 +5,44 @@ import (
 	"net/http"
 	"testing"
 
+	"cloud.google.com/go/monitoring/apiv3/v2/monitoringpb"
 	"cloud.google.com/go/storage"
 	"github.com/jarcoal/httpmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
+	"google.golang.org/genproto/googleapis/api/metric"
 )
+
+func TestBucketUsageDistinguishesZeroFromMissingMeasurements(t *testing.T) {
+	read := func(series ...*monitoringpb.TimeSeries) (float64, error) {
+		return bucketUsage(func() (*monitoringpb.TimeSeries, error) {
+			if len(series) == 0 {
+				return nil, iterator.Done
+			}
+			first := series[0]
+			series = series[1:]
+			return first, nil
+		})
+	}
+	sample := func(class string, size float64) *monitoringpb.TimeSeries {
+		return &monitoringpb.TimeSeries{
+			Metric: &metric.Metric{Labels: map[string]string{"storage_class": class}},
+			Points: []*monitoringpb.Point{{Value: &monitoringpb.TypedValue{
+				Value: &monitoringpb.TypedValue_DoubleValue{DoubleValue: size},
+			}}},
+		}
+	}
+	_, err := read()
+	require.ErrorIs(t, err, ErrBucketUsageUnavailable)
+	zero, err := read(sample("STANDARD", 0))
+	require.NoError(t, err)
+	require.Zero(t, zero)
+	size, err := read(sample("STANDARD", 54), sample("NEARLINE", 76))
+	require.NoError(t, err)
+	require.Equal(t, float64(130), size)
+}
 
 func TestMoveObjectRetryAfterTrashcanWriteFailure(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusForbidden} {
