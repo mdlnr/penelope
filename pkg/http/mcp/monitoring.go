@@ -329,17 +329,19 @@ func (t tools) health(ctx context.Context, in healthInput) (healthReport, error)
 		return out, err
 	}
 	err = t.readProject(ctx, in.projectInput, func(r repository.Inspection) error {
-		rows, err := r.Health(in.Project, out.Since, out.AsOf, start, size)
+		report, err := r.Health(repository.HealthFilter{
+			Projects: []string{in.Project}, Since: out.Since, AsOf: out.AsOf, Offset: start, Limit: size,
+		})
 		if err != nil {
 			return err
 		}
-		if len(rows) > 0 {
-			out.Totals = rows[0].HealthTotals
-			for _, row := range rows {
+		if len(report.Sources) > 0 {
+			out.Totals = report.Totals
+			for _, row := range report.Sources {
 				out.Sources = append(out.Sources, row.SourceHealth)
 			}
-			if start+len(rows) < out.Totals.TotalRows {
-				out.Next = cursor(scope, strconv.Itoa(start+len(rows)))
+			if start+len(report.Sources) < out.Totals.TotalRows {
+				out.Next = cursor(scope, strconv.Itoa(start+len(report.Sources)))
 			}
 		} else if start != 0 {
 			return badPage

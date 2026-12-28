@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/ottogroup/penelope/pkg/processor"
+	"github.com/ottogroup/penelope/pkg/repository"
 	"github.com/ottogroup/penelope/pkg/requestobjects"
 )
 
@@ -13,6 +14,7 @@ type ProcessorBuilder struct {
 	creatingProcessorFactory             processor.CreatingProcessorFactory
 	gettingProcessorFactory              processor.GettingProcessorFactory
 	listingProcessorFactory              processor.ListingProcessorFactory
+	healthProcessorFactory               processor.HealthProcessorFactory
 	updatingProcessorFactory             processor.UpdatingProcessorFactory
 	restoringProcessorFactory            processor.RestoringProcessorFactory
 	calculatingProcessorFactory          processor.CalculatingProcessorFactory
@@ -30,6 +32,7 @@ func NewProcessorBuilder(
 	creatingProcessorFactory processor.CreatingProcessorFactory,
 	gettingProcessorFactory processor.GettingProcessorFactory,
 	listingProcessorFactory processor.ListingProcessorFactory,
+	healthProcessorFactory processor.HealthProcessorFactory,
 	updatingProcessorFactory processor.UpdatingProcessorFactory,
 	restoringProcessorFactory processor.RestoringProcessorFactory,
 	calculatingProcessorFactory processor.CalculatingProcessorFactory,
@@ -44,6 +47,7 @@ func NewProcessorBuilder(
 		creatingProcessorFactory:             creatingProcessorFactory,
 		gettingProcessorFactory:              gettingProcessorFactory,
 		listingProcessorFactory:              listingProcessorFactory,
+		healthProcessorFactory:               healthProcessorFactory,
 		updatingProcessorFactory:             updatingProcessorFactory,
 		restoringProcessorFactory:            restoringProcessorFactory,
 		calculatingProcessorFactory:          calculatingProcessorFactory,
@@ -76,6 +80,13 @@ func (p *ProcessorBuilder) ProcessorForListing(ctx context.Context) (processor.O
 		return nil, errors.New("factory not found")
 	}
 	return p.listingProcessorFactory.CreateProcessor(ctx)
+}
+
+func (p *ProcessorBuilder) ProcessorForHealth(ctx context.Context) (processor.Operation[requestobjects.HealthRequest, repository.HealthReport], error) {
+	if p.healthProcessorFactory == nil {
+		return nil, errors.New("factory not found")
+	}
+	return p.healthProcessorFactory.CreateProcessor(ctx)
 }
 
 func (p *ProcessorBuilder) ProcessorForUpdating(ctx context.Context) (processor.Operation[requestobjects.UpdateRequest, requestobjects.UpdateResponse], error) {

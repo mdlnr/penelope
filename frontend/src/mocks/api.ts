@@ -13,6 +13,7 @@ import {
   BackupStatus,
   BackupType,
   type CreateRequest,
+  HealthIndicator,
   type Job,
   Role,
   TrashcanCleanupStatus,
@@ -22,6 +23,7 @@ import {
 } from "@/models/api";
 
 import { newBackup, projects, sampleBackups, sampleChecks, sampleCosts, sampleJobs } from "./data";
+import { sampleHealth } from "./health";
 
 function error(code: number, message: string) {
   return Response.json({ error: { code, message } }, { status: code });
@@ -109,6 +111,7 @@ export function createMockFetch({ scenario, delay = 0 }: MockOptions = {}): type
     backups.map((backup, i) => [backup.id, sampleJobs(backup, scenario === "large" && i === 0)]),
   );
   let nextId = backups.length + 1;
+  let failHealth = scenario === "health-error";
   let failList = scenario === "error";
   let failEstimate = scenario === "cost-error";
   let failChecks = scenario === "checks-error";
@@ -131,6 +134,31 @@ export function createMockFetch({ scenario, delay = 0 }: MockOptions = {}): type
         User: { Email: "demo@example.com" },
         RoleBindings: Object.keys(projects).map((Project) => ({ Project, Role: Role.OWNER })),
       } satisfies UserResponse);
+    }
+
+    if (method === "GET" && path === "/backups/health") {
+      if (failHealth) {
+        failHealth = false;
+        return error(503, "Simulated health report outage.");
+      }
+      const project = params.get("project");
+      if (project && !Object.hasOwn(projects, project)) return error(403, "Project access denied");
+      const indicator = params.get("indicator") as HealthIndicator | null;
+      const size = Number(params.get("size") ?? 25);
+      const page = Number(params.get("page") ?? 0);
+      if (
+        (indicator && !Object.values(HealthIndicator).includes(indicator)) ||
+        !Number.isInteger(size) ||
+        size < 1 ||
+        size > 100 ||
+        !Number.isInteger(page) ||
+        page < 0 ||
+        page * size > 1_000_000
+      ) {
+        return error(400, "Invalid health query");
+      }
+      const scope = backups.filter((row) => !project || row.project === project);
+      return Response.json(sampleHealth(scope, histories, indicator || undefined, page, size));
     }
 
     if (path === "/backups") {

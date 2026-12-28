@@ -3,9 +3,11 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { Backup } from '../models/Backup';
+import type { BackupHealth } from '../models/BackupHealth';
 import type { BigQueryOptions } from '../models/BigQueryOptions';
 import type { CreateRequest } from '../models/CreateRequest';
 import type { GCSOptions } from '../models/GCSOptions';
+import type { HealthIndicator } from '../models/HealthIndicator';
 import type { MirrorOptions } from '../models/MirrorOptions';
 import type { RestoreResponse } from '../models/RestoreResponse';
 import type { SnapshotOptions } from '../models/SnapshotOptions';
@@ -91,6 +93,39 @@ export class DefaultService {
                 400: `Bad Request`,
                 404: `Backup not found`,
                 412: `Update could not be completed`,
+            },
+        });
+    }
+    /**
+     * Read backup health across authorized source projects
+     * Job metadata only. Recent failures cover 24 hours. Older unresolved failures remain visible. RPO evidence uses job creation time and does not prove recoverability.
+     * @param project Limit the report to this source project.
+     * @param indicator Filter source rows without changing the report totals.
+     * @param page Zero-based page with a maximum offset of 1000000.
+     * @param size
+     * @returns BackupHealth Summary for all backups in scope and one page of matching sources.
+     * @throws ApiError
+     */
+    public static getBackupHealth(
+        project?: string,
+        indicator?: HealthIndicator,
+        page?: number,
+        size: number = 25,
+    ): CancelablePromise<BackupHealth> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/backups/health',
+            query: {
+                'project': project,
+                'indicator': indicator,
+                'page': page,
+                'size': size,
+            },
+            errors: {
+                400: `Invalid filter or page`,
+                401: `Authentication required`,
+                403: `No readable project in scope`,
+                500: `Health report unavailable`,
             },
         });
     }

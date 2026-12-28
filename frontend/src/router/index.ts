@@ -1,4 +1,4 @@
-import { usePrincipalStore } from "@/stores";
+import { usePrincipalStore, useRouteStore } from "@/stores";
 import { RouteRecordRaw, createMemoryHistory, createRouter, createWebHistory } from "vue-router";
 
 const routes: RouteRecordRaw[] = [
@@ -6,6 +6,11 @@ const routes: RouteRecordRaw[] = [
     path: "/",
     name: "home",
     component: () => import("@/pages/Home.vue"),
+  },
+  {
+    path: "/health",
+    name: "health",
+    component: () => import("@/pages/Health.vue"),
   },
   {
     path: "/login",
@@ -31,7 +36,7 @@ const router = createRouter({
 });
 
 const debug = import.meta.env.VITE_ENV !== "prod";
-router.beforeResolve((to, from, next) => {
+router.beforeResolve((to, from) => {
   const store = usePrincipalStore();
   const currentUser = store.principal;
 
@@ -46,9 +51,9 @@ router.beforeResolve((to, from, next) => {
           .join("&")}`,
       );
     }
-    return next({ name: "login" });
+    useRouteStore().returnUrl = to.path;
+    return { name: "login" };
   }
-  next();
 });
 
 export default router;

@@ -44,7 +44,7 @@ func TestFrontendHistoryAndViteAssets(t *testing.T) {
 	root := request(http.MethodGet, "/")
 	require.Equal(t, http.StatusOK, root.Code)
 	require.Contains(t, root.Header().Get("Content-Type"), "text/html")
-	for _, path := range []string{"/login?returnUrl=/", "/client/route"} {
+	for _, path := range []string{"/login?returnUrl=/", "/health", "/client/route"} {
 		res := request(http.MethodGet, path)
 		require.Equal(t, http.StatusOK, res.Code)
 		require.Equal(t, root.Body.String(), res.Body.String())
@@ -71,5 +71,6 @@ func TestFrontendHistoryAndViteAssets(t *testing.T) {
 		require.Equal(t, http.StatusNotImplemented, request(http.MethodGet, p).Code, p)
 	}
 	require.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "/api/backups").Code)
+	require.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "/api/backups/health").Code)
 	require.Equal(t, http.StatusNotImplemented, request(http.MethodPost, "/login").Code)
 }

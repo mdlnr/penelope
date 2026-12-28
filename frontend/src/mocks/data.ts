@@ -206,6 +206,7 @@ export function sampleJobs(backup: SampleBackup, large = false): Job[] {
     11: JobStatus.ERROR,
     15: JobStatus.JOB_DELETED,
   };
+  if (backup.bigquery_options?.dataset === "warehouse") states[0] = JobStatus.PENDING;
   if (large) Object.assign(states, { 0: JobStatus.PENDING, 2: JobStatus.SCHEDULED, 3: JobStatus.NOT_SCHEDULED });
   return Array.from({ length: count }, (_, index) => {
     const status = states[index] ?? (index >= 16 && index % 7 === 5 ? JobStatus.FINISHED_ERROR : JobStatus.FINISHED_OK);

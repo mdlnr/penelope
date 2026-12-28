@@ -22,7 +22,14 @@ import {
 } from "@lucide/vue";
 import { computed, nextTick, ref, useId, watch } from "vue";
 
-const props = defineProps<{ backup: Backup; recoverable?: boolean; restoring?: boolean; selectedId?: string }>();
+const props = defineProps<{
+  backup: Backup;
+  readOnly?: boolean;
+  initialSearch?: string;
+  recoverable?: boolean;
+  restoring?: boolean;
+  selectedId?: string;
+}>();
 const emit = defineEmits<{ restore: [job: Job] }>();
 const panel = ref<HTMLElement>();
 function focusSelection() {
@@ -51,6 +58,7 @@ const {
   loadOlder,
   retry,
 } = useJobs(props);
+if (props.initialSearch) search.value = props.initialSearch;
 const columns = computed<TableColumn<Job>[]>(() =>
   props.recoverable
     ? [
@@ -82,7 +90,7 @@ function clearFilters() {
 const detailsId = useId();
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const canRequestCommands = computed(
-  () => !!props.backup.id && props.backup.type === BackupType.BIG_QUERY && !isDeleted(props.backup),
+  () => !props.readOnly && !!props.backup.id && props.backup.type === BackupType.BIG_QUERY && !isDeleted(props.backup),
 );
 const isExpanded = (row: Job) => expanded.value === jobKey(row);
 const statusName = computed(() => jobFilters.value.find((item) => item.value === status.value)?.label);

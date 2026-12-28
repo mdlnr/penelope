@@ -1,7 +1,7 @@
--- Aggregate the whole authorized project before paging. A successful job for
+-- Aggregate the authorized projects before filtering or paging. A successful job for
 -- a different table, partition, or backup cannot resolve this source's error.
 WITH scope AS (
-    SELECT id AS backup_id, type, status, strategy, last_scheduled_timestamp AS last_scheduled,
+    SELECT id AS backup_id, project, bigquery_dataset AS dataset, type, status, strategy, last_scheduled_timestamp AS last_scheduled,
            bigquery_table, cloudstorage_bucket, recovery_point_objective AS rpo_hours,
            snapshot_lifetime_in_days AS ttl_days,
            CASE
@@ -18,7 +18,7 @@ WITH scope AS (
                   < ?2::timestamp THEN 'overdue'
              ELSE 'scheduled'
            END AS schedule
-    FROM backups WHERE project = ?0
+    FROM backups WHERE project IN (?0)
 ), history AS (
     SELECT j.backup_id, coalesce(j.source, '') AS source, j.id, j.status,
            j.audit_created_timestamp AS created, coalesce(j.audit_updated_timestamp, j.audit_created_timestamp) AS activity
@@ -55,7 +55,7 @@ WITH scope AS (
     SELECT m.backup_id, m.source FROM source_metadata m JOIN scope USING (backup_id)
     WHERE m.audit_deleted_timestamp IS NULL AND m.operation <> 'Delete'
 ), signals AS (
-    SELECT s.backup_id, s.status, s.type, s.strategy, s.schedule, s.last_scheduled, s.rpo_hours, src.source,
+    SELECT s.backup_id, s.project, s.dataset, s.status, s.type, s.strategy, s.schedule, s.last_scheduled, s.rpo_hours, src.source,
            l.success_at, l.failures_in_window, f.failure_id, f.failure_status, f.failure_at,
            st.stuck_id, st.stuck_since, st.stuck_count,
            CASE WHEN f.failure_id IS NULL THEN 'none'
@@ -70,19 +70,36 @@ WITH scope AS (
     LEFT JOIN failures f ON f.backup_id = s.backup_id AND f.source = src.source
         AND (f.activity >= ?1 OR l.success_at IS NULL OR f.failure_at IS NULL OR f.failure_at >= l.success_at)
     LEFT JOIN stuck st ON st.backup_id = s.backup_id AND st.source = src.source
+), matching AS (
+    SELECT * FROM signals
+    WHERE CASE ?5
+        WHEN '' THEN true
+        WHEN 'unresolved_sources' THEN failure = 'unresolved'
+        WHEN 'stuck_jobs' THEN stuck_count > 0
+        WHEN 'overdue_backups' THEN schedule IN ('overdue','never_scheduled_overdue')
+        WHEN 'failed_jobs_in_window' THEN failures_in_window > 0
+        WHEN 'rpo_at_risk_sources' THEN rpo = 'at_risk'
+        WHEN 'rpo_unknown_sources' THEN rpo = 'unknown'
+    END
+), totals AS (
+    SELECT (SELECT count(*) FROM scope) AS total_backups,
+           (SELECT count(*) FROM scope WHERE schedule IN ('overdue','never_scheduled_overdue')) AS overdue_backups,
+           (SELECT count(*) FROM matching) AS matching_rows,
+           count(*) AS total_rows,
+           sum(failures_in_window) AS failed_jobs,
+           count(*) FILTER (WHERE failure = 'unresolved') AS unresolved_sources,
+           sum(stuck_count) AS stuck_jobs,
+           count(*) FILTER (WHERE rpo = 'at_risk') AS at_risk_sources,
+           count(*) FILTER (WHERE rpo = 'unknown') AS unknown_sources
+    FROM signals
+), page AS (
+    SELECT *, CASE WHEN failure = 'unresolved' OR stuck_id IS NOT NULL THEN 0
+                   WHEN schedule IN ('overdue','never_scheduled_overdue','source_missing') OR rpo = 'at_risk' THEN 1
+                   WHEN failure = 'resolved' THEN 2 ELSE 3 END AS priority
+    FROM matching
+    ORDER BY priority, backup_id, source
+    LIMIT ?4 OFFSET ?3
 )
-SELECT signals.*,
-       (SELECT count(*) FROM scope) AS total_backups,
-       (SELECT count(*) FROM scope WHERE schedule IN ('overdue','never_scheduled_overdue')) AS overdue_backups,
-       count(*) OVER () AS total_rows,
-       sum(failures_in_window) OVER () AS failed_jobs,
-       count(*) FILTER (WHERE failure = 'unresolved') OVER () AS unresolved_sources,
-       sum(stuck_count) OVER () AS stuck_jobs,
-       count(*) FILTER (WHERE rpo = 'at_risk') OVER () AS at_risk_sources,
-       count(*) FILTER (WHERE rpo = 'unknown') OVER () AS unknown_sources
-FROM signals
-ORDER BY CASE WHEN failure = 'unresolved' OR stuck_id IS NOT NULL THEN 0
-              WHEN schedule IN ('overdue','never_scheduled_overdue','source_missing') OR rpo = 'at_risk' THEN 1
-              WHEN failure = 'resolved' THEN 2 ELSE 3 END,
-         backup_id, source
-LIMIT ?4 OFFSET ?3
+-- Preserve the summary even if the selected indicator or page has no rows.
+SELECT totals.*, page.* FROM totals LEFT JOIN page ON true
+ORDER BY priority, backup_id, source

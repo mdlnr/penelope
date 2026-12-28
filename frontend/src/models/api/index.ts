@@ -9,12 +9,15 @@ export type { OpenAPIConfig } from './core/OpenAPI';
 
 export { AvailabilityClass } from './models/AvailabilityClass';
 export type { Backup } from './models/Backup';
+export type { BackupHealth } from './models/BackupHealth';
 export { BackupStatus } from './models/BackupStatus';
 export { BackupStrategy } from './models/BackupStrategy';
 export { BackupType } from './models/BackupType';
 export type { BigQueryOptions } from './models/BigQueryOptions';
 export type { CreateRequest } from './models/CreateRequest';
 export type { GCSOptions } from './models/GCSOptions';
+export { HealthIndicator } from './models/HealthIndicator';
+export { HealthSource } from './models/HealthSource';
 export type { Job } from './models/Job';
 export { JobStatus } from './models/JobStatus';
 export type { MirrorOptions } from './models/MirrorOptions';
