@@ -104,6 +104,8 @@ func TestBucketEventsRespectBatchLimit(t *testing.T) {
 }
 
 func TestBucketEventsStartWithDelete(t *testing.T) {
+	const view = "projects/source-project/locations/global/buckets/_Default/views/storage-writes"
+	t.Setenv("PENELOPE_STORAGE_AUDIT_LOG_VIEW", view)
 	start := time.Now().UTC().Add(-time.Hour)
 	client, request := loggingFixture(t,
 		BucketObjectEvent{Type: Delete, ObjectName: "data/a", Timestamp: start.Add(time.Minute)},
@@ -131,6 +133,7 @@ func TestBucketEventsStartWithDelete(t *testing.T) {
 	require.Equal(t, []ObjectEvent{Delete, Create}, types)
 	require.Equal(t, [][]string{{"data/a", "data/b"}, {"data/a"}}, paths)
 	require.Equal(t, start.Add(3*time.Minute), last)
+	require.Equal(t, []string{view}, request.ResourceNames)
 	require.Contains(t, request.Filter, "buckets/source.bucket/objects/data/")
 	require.Contains(t, request.Filter, "buckets/source.bucket/objects/data/tmp/")
 	require.NotContains(t, request.Filter, "destination")

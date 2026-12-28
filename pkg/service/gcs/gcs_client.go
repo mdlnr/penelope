@@ -174,7 +174,9 @@ func createCloudStorageClient(ctxIn context.Context) (CloudStorageClient, error)
 		monitoringOptions = append(monitoringOptions, option.WithoutAuthentication(), option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())))
 	}
 
-	var projectsClientOptions = []option.ClientOption{option.WithScopes(metricAPIScope)}
+	// Resource Manager GetProject needs a Cloud Platform scope. A token
+	// scoped to monitoring.read only works with the metrics client above.
+	var projectsClientOptions = []option.ClientOption{option.WithScopes("https://www.googleapis.com/auth/cloud-platform.read-only")}
 	if config.UseGrpcWithoutAuthentication.GetBoolOrDefault(false) {
 		projectsClientOptions = append(projectsClientOptions, option.WithoutAuthentication(), option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())))
 	}
@@ -352,13 +354,17 @@ func (c *defaultGcsClient) DoesBucketExist(ctxIn context.Context, project string
 	}
 }
 
-// BucketUsageInBytes report how many data are stored in the bucket
+// ErrBucketUsageUnavailable means Monitoring has no recent size measurement.
+var ErrBucketUsageUnavailable = errors.New("no recent Cloud Storage bucket size measurement")
+
+// BucketUsageInBytes reports the most recent measured size per storage class.
 func (c *defaultGcsClient) BucketUsageInBytes(ctxIn context.Context, project string, bucket string) (totalSize float64, err error) {
 	ctx, span := otel.Tracer("").Start(ctxIn, "(*defaultGcsClient).BucketUsageInBytes")
 	defer span.End()
 
-	startTime := time.Now().UTC().Add(time.Minute * -11) // storage/total_bytes metric is written every 5 minutes
 	endTime := time.Now().UTC()
+	// Five-minute samples can take more than eleven minutes to appear.
+	startTime := endTime.Add(-30 * time.Minute)
 	req := &monitoringpb.ListTimeSeriesRequest{
 		Name:   "projects/" + project,
 		Filter: fmt.Sprintf(`metric.type="storage.googleapis.com/storage/total_bytes" resource.type="gcs_bucket" resource.label.bucket_name="%s"`, bucket),
@@ -372,26 +378,29 @@ func (c *defaultGcsClient) BucketUsageInBytes(ctxIn context.Context, project str
 		},
 		View: monitoringpb.ListTimeSeriesRequest_FULL,
 	}
-	it := c.metricClient.ListTimeSeries(ctx, req)
+	return bucketUsage(c.metricClient.ListTimeSeries(ctx, req).Next)
+}
+
+func bucketUsage(next func() (*monitoringpb.TimeSeries, error)) (float64, error) {
+	var totalSize float64
 	storageClassCounted := make(map[string]bool)
 	for {
-		resp, err := it.Next()
+		resp, err := next()
 		if err == iterator.Done {
 			break
 		}
 		if err != nil {
 			return totalSize, errors.Wrap(err, "ListTimeSeries failed")
 		}
-		for key, value := range resp.GetMetric().GetLabels() {
-			if key == "storage_class" && !storageClassCounted[value] {
-				for _, point := range resp.GetPoints() {
-					storageClassCounted[value] = true
-					totalSize += point.Value.GetDoubleValue()
-					break
-				}
-				break
-			}
+		class, ok := resp.GetMetric().GetLabels()["storage_class"]
+		if !ok || storageClassCounted[class] || len(resp.GetPoints()) == 0 {
+			continue
 		}
+		storageClassCounted[class] = true
+		totalSize += resp.GetPoints()[0].GetValue().GetDoubleValue()
+	}
+	if len(storageClassCounted) == 0 {
+		return 0, ErrBucketUsageUnavailable
 	}
 	return totalSize, nil
 }

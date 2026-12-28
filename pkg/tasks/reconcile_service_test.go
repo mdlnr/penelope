@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/ottogroup/penelope/pkg/repository"
 	"github.com/ottogroup/penelope/pkg/service/bigquery"
@@ -51,6 +52,52 @@ type reconcileBackupRepository struct {
 	repository.BackupRepository
 	backups []*repository.Backup
 	current *repository.Backup
+}
+
+type pendingBackups struct {
+	reconcileBackupRepository
+	updates []repository.UpdateFields
+}
+
+func (r *pendingBackups) GetByBackupStatus(_ context.Context, status repository.BackupStatus) ([]*repository.Backup, error) {
+	if status != repository.Provisioning {
+		return nil, errors.New("expected provisioning scan")
+	}
+	return r.backups, nil
+}
+
+func (r *pendingBackups) UpdateBackup(_ context.Context, fields repository.UpdateFields) error {
+	r.updates = append(r.updates, fields)
+	return nil
+}
+
+func (c *reconcileBigQueryClient) DoesDatasetExists(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+
+func TestRetryProvisioningRespectsInitialCreateAndStatusChanges(t *testing.T) {
+	pending := repository.Backup{ID: "pending", Type: repository.BigQuery, Status: repository.Provisioning}
+	pending.UseNativeTableSnapshots = true
+	pending.TargetProject = "target"
+	pending.CreatedTimestamp = time.Now().Add(-2 * time.Minute)
+	fresh, changed := pending, pending
+	fresh.ID, fresh.CreatedTimestamp = "fresh", time.Now()
+	changed.ID = "changed"
+	current := changed
+	current.Status = repository.NotStarted
+	repo := &pendingBackups{reconcileBackupRepository: reconcileBackupRepository{
+		backups: []*repository.Backup{&pending, &fresh, &changed}, current: &current,
+	}}
+	svc := &reconcileService{db: repo, pendingOnly: true, bigQueryClients: map[string]bigquery.Client{
+		"target": &reconcileBigQueryClient{update: func(_, _ string, _ uint) error {
+			t.Fatal("retry must not change retention")
+			return nil
+		}},
+	}}
+	svc.Run(t.Context())
+	require.Equal(t, []repository.UpdateFields{{
+		BackupID: "pending", ExpectedStatus: repository.Provisioning, Status: repository.NotStarted,
+	}}, repo.updates)
 }
 
 func (r *reconcileBackupRepository) GetBackups(_ context.Context, _ repository.BackupFilter) ([]*repository.Backup, error) {

@@ -9,6 +9,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"github.com/golang/glog"
+	"github.com/ottogroup/penelope/pkg/config"
 	"github.com/ottogroup/penelope/pkg/http/impersonate"
 	"github.com/ottogroup/penelope/pkg/processor"
 	"github.com/ottogroup/penelope/pkg/repository"
@@ -456,7 +457,10 @@ func (j *cleanupBackupService) deleteExtractJobs(ctx context.Context, backup *re
 				return fmt.Errorf("deleting native snapshot %s.%s: %w", dataset, table, err)
 			}
 		}
-		if job.BigQueryID != "" {
+		// Deleting job metadata is separate from deleting the snapshot or
+		// export. A shared project can retain its job history and avoid
+		// granting the worker project-wide job deletion permissions.
+		if job.BigQueryID != "" && !config.KeepBigQueryJobHistory.GetBoolOrDefault(false) {
 			return jobHandler.DeleteExtractJob(ctx, job.BigQueryID)
 		}
 		return nil

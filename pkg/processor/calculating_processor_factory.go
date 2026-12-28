@@ -162,6 +162,12 @@ func (c *cloudStorageCalculator) calculateCost(ctxIn context.Context, request *r
 
 	response := requestobjects.CalculatedResponse{}
 	storageSize, err := c.storageClient.BucketUsageInBytes(ctx, request.Project, request.GCSOptions.Bucket)
+	if errors.Is(err, gcs.ErrBucketUsageUnavailable) {
+		return requestobjects.CalculatedResponse{
+			Costs:             []*requestobjects.Cost{},
+			UnavailableReason: "Cloud Monitoring has no recent size measurement for this bucket. Try again later.",
+		}, nil
+	}
 	if err != nil {
 		return requestobjects.CalculatedResponse{}, errors.Wrap(err, "getTotalStorageSize failed")
 	}
