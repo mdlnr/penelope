@@ -49,10 +49,13 @@ Run `pnpm install --frozen-lockfile` once, then `pnpm serve:mock`. Open the URL 
 | [60 backups and a 240-job history](http://127.0.0.1:9051/?scenario=large) | Try sorting, pagination, and page selection. Search for `historical` to see long names, or `imports/staging` to see excluded paths. |
 | [Empty list](http://127.0.0.1:9051/?scenario=empty)                       | Create a Cloud Storage or BigQuery backup. Try **Evaluate** before saving.                                                          |
 | [Failed first request](http://127.0.0.1:9051/?scenario=error)             | Click **Try again** to load the sample backups.                                                                                     |
+| [Health report error](http://127.0.0.1:9051/?scenario=health-error)       | Open **Health** and select **Try again** to load the report.                                                                        |
 | [Cost estimate error](http://127.0.0.1:9051/?scenario=cost-error)         | Open **orders → Costs & checks**. Use **Retry estimate** while the checks remain visible.                                           |
 | [Compliance error](http://127.0.0.1:9051/?scenario=checks-error)          | Open **orders → Costs & checks**. Use **Retry checks** while the storage estimate stays visible.                                    |
 
 Each tab has its own data. **Refresh** keeps changes. Reloading the page resets the scenario. Costs, compliance and recovery results are illustrative. No backup or recovery jobs run. The scenario parameter only works in mock mode.
+
+In **Health**, select **Sources with unresolved failures** and expand **warehouse** to find the older failure and the stuck job. **Jobs** opens the backup history with the BigQuery source search filled in. Switch to **demo-commerce** to see an empty filter result. Clear the indicator to see all sources in that project. In the large scenario, try paging before selecting an indicator. The counts cover all pages.
 
 In **Costs & checks**, **orders** shows 12 monthly estimates for 30-day retention and a simulated write-access issue. Click the pass count to jump to the checks and select **Issues only**. **media-archive** has a stable monthly cost. The summary totals all 12 months. Switch between **Table** and **Chart** to compare the values. **inventory** uses native BigQuery snapshots, so only checks are requested. Results stay available when you switch tabs within the dialog. **Refresh** requests fresh results.
 

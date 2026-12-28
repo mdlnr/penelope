@@ -95,6 +95,12 @@ func createEndpoints(processorBuilder *builder.ProcessorBuilder, runTask actions
 			[]string{http.MethodPost},
 		),
 		newAPIEndpoint(
+			backupPath+"/health",
+			true,
+			actions.NewBackupHealthHandler(processorBuilder),
+			[]string{http.MethodGet},
+		),
+		newAPIEndpoint(
 			fmt.Sprintf("%s/{backup_id}", backupPath),
 			true,
 			actions.NewGettingBackupHandler(processorBuilder).ServeHTTP,

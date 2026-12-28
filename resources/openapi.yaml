@@ -82,6 +82,51 @@ paths:
           description: Backup not found
         '412':
           description: Update could not be completed
+  /backups/health:
+    get:
+      operationId: getBackupHealth
+      summary: Read backup health across authorized source projects
+      description: Job metadata only. Recent failures cover 24 hours. Older unresolved failures remain visible. RPO evidence uses job creation time and does not prove recoverability.
+      parameters:
+        - in: query
+          name: project
+          description: Limit the report to this source project.
+          schema:
+            type: string
+        - in: query
+          name: indicator
+          description: Filter source rows without changing the report totals.
+          schema:
+            $ref: '#/components/schemas/HealthIndicator'
+        - in: query
+          name: page
+          description: Zero-based page with a maximum offset of 1000000.
+          schema:
+            type: integer
+            default: 0
+            minimum: 0
+        - in: query
+          name: size
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        '200':
+          description: Summary for all backups in scope and one page of matching sources.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupHealth'
+        '400':
+          description: Invalid filter or page
+        '401':
+          description: Authentication required
+        '403':
+          description: No readable project in scope
+        '500':
+          description: Health report unavailable
   /backups/{backupId}:
     get:
       summary: Get a backup
@@ -413,6 +458,97 @@ components:
                 $ref: '#/components/schemas/Role'
               Project:
                 type: string
+    HealthIndicator:
+      type: string
+      enum: [unresolved_sources, stuck_jobs, overdue_backups, failed_jobs_in_window, rpo_at_risk_sources, rpo_unknown_sources]
+    BackupHealth:
+      type: object
+      required: [as_of, since, totals, matching_rows, sources]
+      properties:
+        as_of:
+          type: string
+          format: date-time
+        since:
+          type: string
+          format: date-time
+        totals:
+          type: object
+          required: [total_backups, total_rows, unresolved_sources, stuck_jobs, overdue_backups, failed_jobs_in_window, rpo_at_risk_sources, rpo_unknown_sources]
+          properties:
+            total_backups:
+              type: integer
+            total_rows:
+              type: integer
+            unresolved_sources:
+              type: integer
+            stuck_jobs:
+              type: integer
+            overdue_backups:
+              type: integer
+            failed_jobs_in_window:
+              type: integer
+            rpo_at_risk_sources:
+              type: integer
+            rpo_unknown_sources:
+              type: integer
+        matching_rows:
+          type: integer
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/HealthSource'
+    HealthSource:
+      type: object
+      required: [project, backup_id, state, type, strategy, source, schedule, rpo_hours, rpo_evidence, failure, failed_jobs_in_window, stuck_count]
+      properties:
+        project:
+          type: string
+        dataset:
+          type: string
+        backup_id:
+          type: string
+        state:
+          $ref: '#/components/schemas/BackupStatus'
+        type:
+          $ref: '#/components/schemas/BackupType'
+        strategy:
+          $ref: '#/components/schemas/BackupStrategy'
+        source:
+          type: string
+          description: Table, partition or bucket. Empty when there is no recorded source inventory.
+        schedule:
+          type: string
+          enum: [deleted, deleting, paused, source_missing, one_time, never_scheduled_overdue, never_scheduled, overdue, scheduled]
+        last_scheduled:
+          type: string
+          format: date-time
+        last_success_job_created_at:
+          type: string
+          format: date-time
+        rpo_hours:
+          type: integer
+        rpo_evidence:
+          type: string
+          enum: [not_applicable, unknown, at_risk, recent_job]
+        failure:
+          type: string
+          enum: [none, resolved, unresolved]
+        failed_jobs_in_window:
+          type: integer
+        failure_job_id:
+          type: string
+        failure_job_created_at:
+          type: string
+          format: date-time
+        failure_status:
+          $ref: '#/components/schemas/JobStatus'
+        stuck_count:
+          type: integer
+        oldest_stuck_job_id:
+          type: string
+        stuck_since:
+          type: string
+          format: date-time
     Backup:
       type: object
       properties:

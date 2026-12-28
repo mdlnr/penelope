@@ -15,7 +15,7 @@ type Inspection interface {
 	Backups(project string, kind BackupType, state BackupStatus, after string, limit int) ([]Backup, error)
 	Backup(id string, projects []string) (Backup, error)
 	Jobs(backupID string, statuses []JobStatus, page Page) ([]Job, int, error)
-	Health(project string, since, asOf time.Time, offset, limit int) ([]HealthRow, error)
+	Health(filter HealthFilter) (HealthReport, error)
 	RecoveryPoints(backup Backup, filter PointFilter) ([]RecoveryPoint, error)
 }
 
@@ -100,8 +100,24 @@ type HealthTotals struct {
 	UnknownSources    int `json:"rpo_unknown_sources"`
 }
 
-type HealthRow struct {
-	HealthTotals `json:"-"`
+type HealthFilter struct {
+	Projects      []string
+	Since, AsOf   time.Time
+	Indicator     string
+	Offset, Limit int
+}
+
+type HealthReport struct {
+	AsOf         time.Time             `json:"as_of"`
+	Since        time.Time             `json:"since"`
+	Totals       HealthTotals          `json:"totals"`
+	MatchingRows int                   `json:"matching_rows"`
+	Sources      []ProjectSourceHealth `json:"sources"`
+}
+
+type ProjectSourceHealth struct {
+	Project string `json:"project"`
+	Dataset string `json:"dataset,omitempty"`
 	SourceHealth
 }
 
@@ -130,10 +146,30 @@ type SourceHealth struct {
 //go:embed inspection_health.sql
 var healthSQL string
 
-func (r inspection) Health(project string, since, asOf time.Time, offset, limit int) ([]HealthRow, error) {
-	var rows []HealthRow
-	_, err := r.tx.QueryContext(r.ctx, &rows, healthSQL, project, since.UTC(), asOf.UTC(), offset, limit)
-	return rows, err
+func (r inspection) Health(filter HealthFilter) (HealthReport, error) {
+	report := HealthReport{Since: filter.Since.UTC(), AsOf: filter.AsOf.UTC(), Sources: []ProjectSourceHealth{}}
+	if len(filter.Projects) == 0 {
+		return report, nil
+	}
+	type healthRow struct {
+		HealthTotals
+		MatchingRows int
+		ProjectSourceHealth
+		Priority int
+	}
+	var rows []healthRow
+	_, err := r.tx.QueryContext(r.ctx, &rows, healthSQL, pg.In(filter.Projects), report.Since, report.AsOf,
+		filter.Offset, filter.Limit, filter.Indicator)
+	if err != nil {
+		return HealthReport{}, err
+	}
+	for _, row := range rows {
+		report.Totals, report.MatchingRows = row.HealthTotals, row.MatchingRows
+		if row.BackupID != "" {
+			report.Sources = append(report.Sources, row.ProjectSourceHealth)
+		}
+	}
+	return report, nil
 }
 
 type PointFilter struct {

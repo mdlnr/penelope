@@ -4,6 +4,7 @@ import {
   BackupStrategy,
   BackupType,
   DefaultService,
+  HealthIndicator,
   JobStatus,
   Role,
   TrashcanCleanupStatus,
@@ -185,4 +186,36 @@ it("returns a PATCH receipt, handles the legacy frequency alias, and queues dele
   await expect(DefaultService.patchBackups({ backup_id: "demo-6", description: "late" })).rejects.toMatchObject({
     status: 400,
   });
+});
+
+it("reports scoped health totals before source filtering and paging", async () => {
+  vi.stubGlobal("fetch", createMockFetch());
+  const all = await DefaultService.getBackupHealth();
+  expect(Date.parse(all.as_of) - Date.parse(all.since)).toBe(86400000);
+  expect(all.totals).toEqual({
+    total_backups: 12,
+    total_rows: 13,
+    unresolved_sources: 2,
+    stuck_jobs: 1,
+    overdue_backups: 2,
+    failed_jobs_in_window: 7,
+    rpo_at_risk_sources: 2,
+    rpo_unknown_sources: 5,
+  });
+  const first = await DefaultService.getBackupHealth("demo-analytics", HealthIndicator.UNRESOLVED_SOURCES, 0, 1);
+  const next = await DefaultService.getBackupHealth("demo-analytics", HealthIndicator.UNRESOLVED_SOURCES, 1, 1);
+  expect(first.totals.total_backups).toBe(4);
+  expect(first.totals).toEqual(next.totals);
+  expect(first.matching_rows).toBe(2);
+  expect(first.sources).toMatchObject([{ source: "completed_orders", failure: "unresolved", rpo_evidence: "at_risk" }]);
+  expect(next.sources).toMatchObject([{ dataset: "warehouse", stuck_count: 1, failed_jobs_in_window: 0 }]);
+  const unknown = await DefaultService.getBackupHealth("demo-platform", HealthIndicator.RPO_UNKNOWN_SOURCES);
+  expect(unknown.sources).toContainEqual(
+    expect.objectContaining({ source: "media-archive", failure: "resolved", rpo_evidence: "unknown" }),
+  );
+  const filtered = await DefaultService.getBackupHealth("demo-commerce", HealthIndicator.STUCK_JOBS);
+  expect(filtered.totals.total_backups).toBe(4);
+  expect(filtered.sources).toEqual([]);
+  await expect(DefaultService.getBackupHealth("unlisted")).rejects.toMatchObject({ status: 403 });
+  await expect(DefaultService.getBackupHealth(undefined, undefined, -1)).rejects.toMatchObject({ status: 400 });
 });

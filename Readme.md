@@ -28,6 +28,7 @@
     - [PrincipalProvider Interface:](#principalprovider-interface)
     - [Importance of PrincipalProvider:](#importance-of-principalprovider)
   - [Source Project Provider](#source-project-provider)
+- [Backup health](#backup-health)
 - [Internal Data Model and Backup Mechanics](#internal-data-model-and-backup-mechanics)
 - [Role and rights concept](#role-and-rights-concept)
   - [Service accounts](#service-accounts)
@@ -574,6 +575,28 @@ Set `DEFAULT_GCP_SOURCE_PROJECT_PROVIDER_FILE_PATH` to the source-project YAML p
   availability_class: A1
   data_owner: john.doe
 ```
+
+# Backup health
+
+Open **Health** at `/health` to review all projects where you are a viewer or owner.
+Select a project to narrow the report and select an indicator to inspect matching sources.
+Expand a source for the backup ID, last schedule, latest failure and oldest stuck job.
+**Jobs** opens read-only history. For BigQuery, the search starts with the selected table or partition.
+
+The authenticated `GET /api/backups/health` endpoint shares the
+[health query](pkg/repository/inspection_health.sql) with MCP and works with MCP disabled.
+It reads PostgreSQL metadata and does not contact the backup destinations. Totals cover all
+backups in scope, including paused and deleted definitions, before filtering and pagination.
+A backup can have multiple source rows, including separate rows for table partitions.
+
+* Failed jobs cover the last 24 hours. An older failure remains unresolved until a later
+  job succeeds for the same source and backup.
+* Queued or pending jobs are stuck after one hour without activity. Schedules include one
+  hour of grace. Several overdue sources on one backup count as one overdue backup.
+* Recovery point objective (RPO) risk uses the creation time of the latest successful
+  snapshot job. Missing or expired evidence, mirrors and Cloud Storage give unknown
+  coverage when the RPO applies. A recent job cannot confirm capture time, complete
+  inventory or a successful restore.
 
 # Internal Data Model and Backup Mechanics
 

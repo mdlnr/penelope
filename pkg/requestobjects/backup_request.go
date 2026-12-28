@@ -33,6 +33,13 @@ type ListRequest struct {
 	Project string
 }
 
+// HealthRequest filters source rows within the user's readable projects.
+type HealthRequest struct {
+	Project   string
+	Indicator string
+	Page      Page
+}
+
 // GetRequest get backup details
 type GetRequest struct {
 	BackupID  string
